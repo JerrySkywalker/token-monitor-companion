@@ -53,7 +53,9 @@ internal fun TrendPlot(series: TrendSeries, style: TrendStyle = TrendStyle.LINE,
     val good = MaterialTheme.colorScheme.primary
     val dark = MaterialTheme.colorScheme == nightColors || MaterialTheme.colorScheme == oledColors
     val grid = MaterialTheme.colorScheme.outlineVariant
-    val unit = if (cost) "USD" else "Tokens"
+    val currency = LocalUsageCurrency.current
+    val unit = if (cost) currency.code else "Tokens"
+    fun shown(value: Double?) = displayNumber(value?.let { if (cost) it * currency.perUsd else it })
     var selected by remember(series, style, cost) { mutableStateOf<Float?>(null) }
     val point = selected?.let { position -> series.points.minByOrNull { kotlin.math.abs(it.position - position) } }
     val candle = selected?.let { position -> candles.minByOrNull { kotlin.math.abs(it.position - position) } }
@@ -110,13 +112,13 @@ internal fun TrendPlot(series: TrendSeries, style: TrendStyle = TrendStyle.LINE,
         }
     } else if (compact && !series.intraday) LedgerLine(series.start.takeLast(5), series.end.takeLast(5))
     else LedgerLine(series.start, series.end)
-    if (style == TrendStyle.LINE && point != null) LedgerLine(point.label, displayNumber(point.value(cost)) + " " + unit)
+    if (style == TrendStyle.LINE && point != null) LedgerLine(point.label, shown(point.value(cost)) + " " + unit)
     if (!compact && style == TrendStyle.CANDLE) {
         if (candle == null) {
             Text("每根 K 线汇总该时间段首、尾、最高和最低观测值。", style = MaterialTheme.typography.labelMedium)
         } else {
             Text(candle.label, style = MaterialTheme.typography.labelMedium)
-            Text("开 ${displayNumber(candle.open)} · 高 ${displayNumber(candle.high)} · 低 ${displayNumber(candle.low)} · 收 ${displayNumber(candle.close)}",
+            Text("开 ${shown(candle.open)} · 高 ${shown(candle.high)} · 低 ${shown(candle.low)} · 收 ${shown(candle.close)} $unit",
                 style = MaterialTheme.typography.labelMedium)
         }
     }

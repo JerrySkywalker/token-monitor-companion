@@ -35,7 +35,9 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
 
     suspend fun record(scope: String, snapshot: Snapshot) = withContext(Dispatchers.IO) {
         val now = Instant.parse(snapshot.retrievedAt)
-        val cutoff = now.atZone(ZoneId.systemDefault()).toLocalDate().minusDays(44).toString()
+        val today = now.atZone(ZoneId.systemDefault()).toLocalDate()
+        val detailCutoff = today.minusDays(179).toString()
+        val dailyCutoff = today.minusDays(364).toString()
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -66,22 +68,22 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
                     """.trimIndent(), arrayOf<Any>(scope, reading.id, point.day, point.unit, delta))
                 }
             }
-            db.delete("observations", "day < ?", arrayOf(cutoff))
-            db.delete("daily", "day < ?", arrayOf(cutoff))
+            db.delete("observations", "day < ?", arrayOf(detailCutoff))
+            db.delete("daily", "day < ?", arrayOf(dailyCutoff))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
     }
 
-    suspend fun view(scope: String, window: String, today: LocalDate): QuotaHistoryView = withContext(Dispatchers.IO) {
+    suspend fun view(scope: String, window: String, today: LocalDate, days: Int = 14): QuotaHistoryView = withContext(Dispatchers.IO) {
         val db = readableDatabase
         val points = db.rawQuery("SELECT $columns FROM observations WHERE scope=? AND reading_id=? ORDER BY at DESC LIMIT 2500",
             arrayOf(scope, window)).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.observation()) } }
             .asReversed()
         val unit = points.lastOrNull()?.unit.orEmpty()
         val days = db.rawQuery("SELECT day, used FROM daily WHERE scope=? AND reading_id=? AND unit=? AND day>=?",
-            arrayOf(scope, window, unit, today.minusDays(13).toString())).use { cursor ->
+            arrayOf(scope, window, unit, today.minusDays(days.coerceIn(1, 365).toLong() - 1).toString())).use { cursor ->
             buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getDouble(1)) }
         }
         QuotaHistoryView(points, days)

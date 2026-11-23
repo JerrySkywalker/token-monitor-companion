@@ -79,6 +79,7 @@ data class Reading(
 data class ToolSource(
     val id: String, val label: String, val accountId: String, val status: String,
     val source: String? = null, val observedAt: String? = null,
+    val accountRank: Int? = null, val sharedAccountLabel: String? = null,
 )
 
 @Serializable
@@ -100,6 +101,7 @@ data class Snapshot(
     val historyCheckedAt: String? = null,
     val subscriptionsUpdatedAt: String? = null,
     val analytics: UsageAnalytics? = null,
+    val accountPresentation: AccountPresentation? = null,
 ) {
     fun forWatch(pin: String?, keepTrends: Boolean = false): Snapshot {
         val sorted = readings.sortedWith(compareBy({ it.stale }, { it.remainingPercent ?: 101.0 }))
@@ -108,6 +110,7 @@ data class Snapshot(
             today = summary(today), month = summary(month), week = null, allTime = null,
             history = (if (keepTrends) history else history.takeLast(30)).map { it.copy(tools = emptyList(), models = emptyList()) },
             analytics = null,
+            accountPresentation = null,
             toolSources = emptyList(),
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
             historyCheckedAt = historyCheckedAt.takeIf { keepTrends },

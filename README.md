@@ -32,8 +32,9 @@ Token Monitor Companion is an open-source client for your existing Token Monitor
 ## Features
 
 - **Overview and widgets.** Add, remove, and drag cards in the overview. Pin up to four time filters. Select watched quotas by tool, account, and limit window, then choose remaining or used values with bars or text. Glance home-screen widgets use the same preferences.
-- **Quotas and subscriptions.** Open account cards to see the remaining-quota trend and 14 days of observed daily changes. View plan, price, and renewal details when the Hub shares subscription records. Reorder accounts and choose standard or compact quota cards.
-- **Activity and devices.** Inspect line and candlestick trends for calendar ranges or the past 1, 2, 4, 8, or 12 hours. Tool distribution includes token-share bars. Reporting devices have their own layout and sort order.
+- **Quotas and subscriptions.** See remaining quota and daily changes across 14, 30, or 90 days. Add or edit shared subscription and top-up records on compatible Hubs. Account cards can use shared Hub labels and order.
+- **Activity and devices.** Inspect the contribution calendar, session summaries, model and project rankings, and stacked historical trends. Open a device to scope usage or inspect collector diagnostics.
+- **Currency and export.** Display estimated costs with a manually entered exchange rate. Export usage as CSV or JSON from Settings. The contribution calendar also has an Android home-screen widget.
 - **Watch dashboard.** Swipe through usage, grouped quotas, trends, and reporting devices. Open the dashboard from a Wear OS Tile. Preview and configure watch quota order, time range, chart interval and type, and OLED black from the phone.
 - **Appearance and cache.** Choose system, light, dark, or OLED black on Android. Choose which colors represent rising and falling candles on the phone and in the watch display preset. The last snapshot stays available when the Hub is temporarily unreachable.
 
@@ -52,8 +53,10 @@ On the phone, open **Settings → Overview → Overview layout** (设置 → 总
 
 | Mode | How the watch gets data |
 | --- | --- |
-| **Phone push** (手机推送) | The phone fetches the Hub snapshot and sends usage over the Wear OS Data Layer. |
+| **Phone sync** (手机同步) | The phone fetches Hub data and shares it with the watch using the Wear OS Data Layer or paired local Wi-Fi. |
 | **Direct** (独立直连) | The watch fetches the HTTPS Hub API using its own connection. |
+
+Session summaries cover Today and This Month when provided by the Hub. Synced titles are kept in phone memory. Wear OS shows a compact seven-day activity summary.
 
 ### Sync usage from the phone over Wi-Fi
 

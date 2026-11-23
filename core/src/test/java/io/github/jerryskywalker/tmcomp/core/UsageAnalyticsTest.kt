@@ -72,4 +72,17 @@ class UsageAnalyticsTest {
         assertEquals(SessionState.COMPLETE, row.copy(turnEnded = true).sessionState(now))
         assertEquals(SessionState.UNKNOWN, row.copy(lastUsedAt = now.plusSeconds(360).toString()).sessionState(now))
     }
+
+    @Test
+    fun deviceScopedTrendDoesNotBorrowAggregateHistory() {
+        val early = TrendDay("2026-11-22", 120)
+        val late = TrendDay("2026-11-23", 400)
+        val today = LocalDate.parse("2026-11-23")
+        val snapshot = Snapshot(1, retrievedAt = "2026-11-23T00:00:00Z", stale = false,
+            today = Period(), month = Period(), readings = emptyList(), history = listOf(early, late),
+            analytics = UsageAnalytics(deviceDaily = mapOf("laptop" to listOf(late.copy(tokens = 20)))))
+        assertEquals(400L, snapshot.daysFor(Range.LAST_7, today).last().tokens)
+        assertEquals(20L, snapshot.trend(Range.LAST_7, "laptop", today).points.last().tokens)
+        assertNull(snapshot.trend(Range.LAST_7, "server", today).points.last().tokens)
+    }
 }

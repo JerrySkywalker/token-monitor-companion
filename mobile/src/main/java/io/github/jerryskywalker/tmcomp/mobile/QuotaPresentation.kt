@@ -18,12 +18,15 @@ private data class AccountKey(val provider: String, val account: String?)
 internal fun quotaAccounts(readings: List<Reading>, sources: List<ToolSource>): List<QuotaAccount> {
     val windows = readings.groupBy { AccountKey(it.toolKey.lowercase(), it.accountId ?: it.account) }
     val status = sources.associateBy { AccountKey(it.id.lowercase(), it.accountId) }
-    return (windows.keys + status.keys).map { key ->
+    val accounts = (windows.keys + status.keys).map { key ->
         val rows = windows[key].orEmpty()
         val source = status[key]
         QuotaAccount(key.provider, rows.firstOrNull()?.provider ?: requireNotNull(source).label,
-            rows.firstOrNull()?.account, rows, source)
+            rows.firstOrNull()?.account ?: source?.sharedAccountLabel, rows, source)
     }
+    if (accounts.none { it.source?.accountRank != null }) return accounts
+    val providers = accounts.map { it.providerId }.distinct().withIndex().associate { it.value to it.index }
+    return accounts.sortedWith(compareBy({ providers[it.providerId] }, { it.source?.accountRank ?: Int.MAX_VALUE }))
 }
 
 internal fun QuotaAccount.forKind(kind: String): QuotaAccount? {

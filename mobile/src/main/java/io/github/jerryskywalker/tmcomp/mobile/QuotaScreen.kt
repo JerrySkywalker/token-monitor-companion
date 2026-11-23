@@ -31,7 +31,8 @@ internal enum class QuotaLayout(val label: String) {
 
 @Composable
 internal fun QuotaScreen(snapshot: Snapshot?, stale: Boolean, kind: String, layout: QuotaLayout, order: List<String>,
-    subscriptions: SubscriptionState?, onAccount: (String) -> Unit, onKind: (String) -> Unit) {
+    subscriptions: SubscriptionState?, onSubscription: (io.github.jerryskywalker.tmcomp.core.HubSubscription?) -> Unit,
+    onAccount: (String) -> Unit, onKind: (String) -> Unit) {
     val accounts = snapshot.quotaOrder(kind, order)
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         val tabs = listOf("quota" to "额度", "balance" to "余额", "spend" to "支出", "subscriptions" to "订阅")
@@ -44,7 +45,7 @@ internal fun QuotaScreen(snapshot: Snapshot?, stale: Boolean, kind: String, layo
         }
     }
     if (kind == "subscriptions") {
-        SubscriptionsSection(subscriptions, layout == QuotaLayout.COMPACT)
+        SubscriptionsSection(subscriptions, layout == QuotaLayout.COMPACT, snapshot?.month?.costUsd, onSubscription)
         return
     }
     if (snapshot == null) {

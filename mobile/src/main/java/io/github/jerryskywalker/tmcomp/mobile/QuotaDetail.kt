@@ -60,9 +60,13 @@ private fun QuotaDetailHistory(reading: Reading, scope: String, fetchedAt: Strin
     val today = LocalDate.now()
     val zone = ZoneId.systemDefault()
     var failed by remember { mutableStateOf(false) }
-    val history by produceState<QuotaHistoryView?>(null, fetchedAt, today) {
+    var days by remember { mutableIntStateOf(14) }
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        listOf(14, 30, 90).forEach { count -> FilterChip(days == count, { days = count }, { Text("$count 天") }) }
+    }
+    val history by produceState<QuotaHistoryView?>(null, fetchedAt, today, days) {
         try {
-            value = QuotaHistory(context).use { it.view(scope, reading.id, today) }
+            value = QuotaHistory(context).use { it.view(scope, reading.id, today, days) }
             failed = false
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -86,22 +90,22 @@ private fun QuotaDetailHistory(reading: Reading, scope: String, fetchedAt: Strin
     }
     val cycleStart = if (deadline != null && duration != null) deadline - duration * 60_000 else null
     val now = Instant.now().toEpochMilli()
-    val start = cycleStart ?: today.minusDays(13).atStartOfDay(zone).toInstant().toEpochMilli()
+    val start = cycleStart ?: today.minusDays(days.toLong() - 1).atStartOfDay(zone).toInstant().toEpochMilli()
     val end = deadline.takeIf { cycleStart != null } ?: now
     val visible = points.filter { it.at in start..end && it.unit == unit && (cycleStart == null ||
         it.resetAt?.let { observed -> kotlin.math.abs(observed - requireNotNull(deadline)) <= 1000 } == true) }
     SettingsGroup {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(if (reading.kind == "spend") "累计支出走势" else "剩余走势", style = MaterialTheme.typography.titleMedium)
-            Text(if (cycleStart != null) "当前额度周期" else "最近 14 天", style = MaterialTheme.typography.labelMedium)
+            Text(if (cycleStart != null) "当前额度周期" else "最近 $days 天", style = MaterialTheme.typography.labelMedium)
             if (visible.isEmpty()) Text("等待额度观测", style = MaterialTheme.typography.bodySmall)
             else QuotaTrend(visible, start, end, unit, cycleStart != null)
         }
     }
     SettingsGroup {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("每日额度用量 · 14 天", style = MaterialTheme.typography.titleMedium)
-            QuotaDaily(today, data.days, unit)
+            Text("每日额度用量 · $days 天", style = MaterialTheme.typography.titleMedium)
+            QuotaDaily(today, data.days, unit, days)
             Text("按本机收到的同日有效观测计算。空白表示没有可比较的读数。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -141,14 +145,14 @@ private fun QuotaTrend(points: List<QuotaObservation>, start: Long, end: Long, u
 }
 
 @Composable
-private fun QuotaDaily(today: LocalDate, observed: Map<String, Double>, unit: String) {
-    val days = (13 downTo 0).map { today.minusDays(it.toLong()) }
+private fun QuotaDaily(today: LocalDate, observed: Map<String, Double>, unit: String, count: Int) {
+    val days = (count - 1 downTo 0).map { today.minusDays(it.toLong()) }
     var selected by remember(today) { mutableIntStateOf(days.lastIndex) }
     val peak = observed.values.maxOrNull()?.coerceAtLeast(1.0) ?: 1.0
     val accent = MaterialTheme.colorScheme.primary
     val track = MaterialTheme.colorScheme.outlineVariant
     Canvas(Modifier.fillMaxWidth().height(64.dp).semantics {
-        contentDescription = "最近 14 天每日额度用量 · ${days.count { it.toString() in observed }} 天有观测"
+        contentDescription = "最近 $count 天每日额度用量 · ${days.count { it.toString() in observed }} 天有观测"
     }.pointerInput(days) {
         detectTapGestures { selected = (it.x / (size.width / days.size)).toInt().coerceIn(days.indices) }
     }) {

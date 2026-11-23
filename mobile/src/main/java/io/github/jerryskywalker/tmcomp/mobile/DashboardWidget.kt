@@ -1,6 +1,7 @@
 package io.github.jerryskywalker.tmcomp.mobile
 
 import android.app.Activity
+import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
@@ -83,9 +84,9 @@ class DashboardWidget : GlanceAppWidget() {
             storage.read<TrendIntervals>(TREND_INTERVAL_KEY) ?: TrendIntervals(),
             storage.read<List<FavoriteQuota>>(FAVORITE_QUOTAS_KEY), storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM,
             storage.read<FavoriteQuotaDisplay>(FAVORITE_QUOTA_DISPLAY) ?: FavoriteQuotaDisplay(),
-            storage.read<CandleColors>(CANDLE_COLORS) ?: CandleColors.GREEN_UP)
+            storage.read<CandleColors>(CANDLE_COLORS) ?: CandleColors.GREEN_UP, storage.usageCurrency())
         val prefsKeys = setOf<String?>(key, PHONE_VIEW_KEY, TREND_STYLE_KEY, TREND_INTERVAL_KEY, FAVORITE_QUOTAS_KEY,
-            THEME_KEY, FAVORITE_QUOTA_DISPLAY, CANDLE_COLORS)
+            THEME_KEY, FAVORITE_QUOTA_DISPLAY, CANDLE_COLORS, USAGE_CURRENCY_KEY)
         val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         provideContent {
             val widget by produceState(read(), storage.preferences, key) {
@@ -117,7 +118,7 @@ class DashboardWidget : GlanceAppWidget() {
                 WidgetText(selection.card.title, style = heading, maxLines = 1)
                 if (snapshot == null) WidgetText("请在应用中连接 Hub", style = label)
                 else {
-                    val lines = cardLines(selection.card, snapshot, selection.scope, widget.favorites, interval, widget.favoriteDisplay)
+                    val lines = cardLines(selection.card, snapshot, selection.scope, widget.favorites, interval, widget.favoriteDisplay, widget.currency)
                     if (lines.isEmpty()) WidgetText("暂无读数", style = label)
                     if (selection.card == OverviewCard.SUMMARY) {
                         lines.forEach { (name, value) ->
@@ -149,6 +150,7 @@ class DashboardWidget : GlanceAppWidget() {
                     }
                     val scopeLabel = when (selection.card) {
                         OverviewCard.QUOTAS, OverviewCard.WALLETS -> "按账号采样"
+                        OverviewCard.CONTRIBUTIONS -> "近 12 周"
                         else -> selection.scope.range.label
                     }
                     WidgetText(scopeLabel + " · " + if (stale) "缓存" else displayClock(snapshot.upstreamAt),
@@ -166,11 +168,32 @@ class DashboardWidget : GlanceAppWidget() {
 
 private data class WidgetView(val selection: WidgetSelection, val phone: PhoneState?, val trendStyle: TrendStyle,
     val intervals: TrendIntervals, val favorites: List<FavoriteQuota>?, val theme: AppTheme,
-    val favoriteDisplay: FavoriteQuotaDisplay, val candleColors: CandleColors)
+    val favoriteDisplay: FavoriteQuotaDisplay, val candleColors: CandleColors, val currency: UsageCurrency)
 
 private fun widgetChart(selection: WidgetSelection, data: Snapshot, trendStyle: TrendStyle, interval: TrendInterval,
     accent: Color, candleColors: CandleColors, dark: Boolean): Bitmap? {
     val bitmap = when (selection.card) {
+        OverviewCard.CONTRIBUTIONS -> {
+            val rows = data.calendarRows()
+            val today = java.time.LocalDate.now()
+            val cells = List(84) { index -> rows[today.minusDays((83 - index).toLong()).toString()]?.tokens }
+            val peak = cells.filterNotNull().maxOrNull()?.coerceAtLeast(1) ?: return null
+            Bitmap.createBitmap(228, 105, Bitmap.Config.ARGB_8888).also { target ->
+                val canvas = Canvas(target)
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                cells.forEachIndexed { index, tokens ->
+                    val left = 19f * (index / 7)
+                    val top = 15f * (index % 7)
+                    paint.color = accent.toArgb()
+                    paint.alpha = when {
+                        tokens == null -> 40
+                        tokens == 0L -> 75
+                        else -> (100 + 155.0 * tokens / peak).toInt().coerceIn(0, 255)
+                    }
+                    canvas.drawRoundRect(left, top, left + 16f, top + 12f, 3f, 3f, paint)
+                }
+            }
+        }
         OverviewCard.TREND -> {
             val series = data.trend(selection.scope, interval = interval)
             val candles = if (trendStyle == TrendStyle.CANDLE) series.candles(false) else emptyList()
@@ -240,8 +263,12 @@ class DashboardWidgetReceiver : GlanceAppWidgetReceiver() {
 
 internal fun requestOverviewWidget(context: Context): Boolean {
     val manager = AppWidgetManager.getInstance(context)
-    return manager.isRequestPinAppWidgetSupported &&
-        manager.requestPinAppWidget(ComponentName(context, DashboardWidgetReceiver::class.java), null, null)
+    if (!manager.isRequestPinAppWidgetSupported) return false
+    val configure = Intent(context, WidgetConfigurationActivity::class.java)
+        .setAction(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+    val callback = PendingIntent.getActivity(context, 821, configure,
+        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT)
+    return manager.requestPinAppWidget(ComponentName(context, DashboardWidgetReceiver::class.java), null, callback)
 }
 
 class WidgetConfigurationActivity : ComponentActivity() {
@@ -267,11 +294,11 @@ class WidgetConfigurationActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageTitle("选择桌面卡片")
-                    OverviewCard.entries.filter { it != OverviewCard.CONTRIBUTIONS }.forEach { card ->
+                    OverviewCard.entries.forEach { card ->
                         FilterChip(selection.card == card, { selection = selection.copy(card = card) },
                             { Text(card.title) }, enabled = !busy)
                     }
-                    if (selection.card !in setOf(OverviewCard.WALLETS, OverviewCard.QUOTAS)) {
+                    if (selection.card !in setOf(OverviewCard.WALLETS, OverviewCard.QUOTAS, OverviewCard.CONTRIBUTIONS)) {
                         ScopePicker(snapshot, selection.scope, change = { selection = selection.copy(scope = it) })
                     }
                     if (error) Text("小工具更新失败，请重试。")

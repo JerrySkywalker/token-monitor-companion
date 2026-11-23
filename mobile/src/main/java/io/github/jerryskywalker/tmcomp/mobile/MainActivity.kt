@@ -33,8 +33,6 @@ import io.github.jerryskywalker.tmcomp.core.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private enum class WatchQrPurpose(val prompt: String) {
     HUB("扫描手表「从手机导入 Hub」中的配对码"),
@@ -59,6 +57,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val storage = remember { DeviceStorage(this) }
             var theme by remember { mutableStateOf(storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM) }
+            var currency by remember { mutableStateOf(storage.usageCurrency()) }
             val colors = theme.colors()
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -67,10 +66,15 @@ class MainActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = colors) {
                 val selection by launchSelection.collectAsState()
-                PhoneScreen(selection, theme, { next ->
-                    storage.write(THEME_KEY, next)
-                    theme = next
-                }) { launchSelection.value = null }
+                CompositionLocalProvider(LocalUsageCurrency provides currency) {
+                    PhoneScreen(selection, theme, setTheme = { next ->
+                        storage.write(THEME_KEY, next)
+                        theme = next
+                    }, setCurrency = { next ->
+                        storage.write(USAGE_CURRENCY_KEY, next)
+                        currency = next
+                    }) { launchSelection.value = null }
+                }
             }
         }
     }
@@ -87,7 +91,8 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (AppTheme) -> Unit, consumed: () -> Unit) {
+private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (AppTheme) -> Unit,
+    setCurrency: (UsageCurrency) -> Unit, consumed: () -> Unit) {
     val context = LocalContext.current
     val sync = remember { PhoneSync(context) }
     val scope = rememberCoroutineScope()
@@ -101,6 +106,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var screen by rememberSaveable { mutableStateOf("") }
     var toolId by rememberSaveable { mutableStateOf<String?>(null) }
     var quotaAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var subscriptionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var subscriptionBase by rememberSaveable { mutableStateOf("") }
     var watchId by rememberSaveable { mutableStateOf<String?>(null) }
     var watchHubParent by rememberSaveable { mutableStateOf("wear") }
     var watchDisplayParent by rememberSaveable { mutableStateOf("wear") }
@@ -108,6 +115,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var overviewLayout by remember {
         mutableStateOf(sync.storage.read<OverviewLayout>(OVERVIEW_LAYOUT_KEY) ?: OverviewLayout.STANDARD)
     }
+    val usageCurrency = LocalUsageCurrency.current
     var quotaLayout by remember {
         mutableStateOf(sync.storage.read<QuotaLayout>(QUOTA_LAYOUT_KEY) ?: QuotaLayout.STANDARD)
     }
@@ -254,6 +262,16 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         }
     }
 
+    fun writeSubscription(fields: kotlinx.serialization.json.JsonObject?) = act {
+        try {
+            sync.editSubscription(subscriptionId, fields, subscriptionBase)
+            screen = ""
+        } catch (failure: HubException) {
+            if (failure.status == 409) screen = ""
+            throw failure
+        }
+    }
+
     fun checkConnection() = act {
         try {
             sync.refresh()
@@ -310,6 +328,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "overviewSettings" -> "总览设置"
         "appearance" -> "外观与图表"
         "about" -> "关于"
+        "currency" -> "成本币种"
+        "export" -> "导出用量"
         "editor" -> "编辑总览"
         "overviewRanges" -> "总览时间筛选"
         "quotaLayout" -> "额度页布局"
@@ -322,6 +342,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "hubEdit" -> "编辑手机 Hub"
         "watchHub" -> "手表 Hub 直连设置"
         "quotaDetail" -> "账户额度明细"
+        "subscriptionEdit" -> "订阅资料"
         "quotaOrder" -> "调整账户顺序"
         "activityTool", "tool" -> "工具明细"
         "tools" -> "我的工具"
@@ -402,6 +423,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             refreshWidgets()
                         })
                     "about" -> AboutSettings()
+                    "currency" -> CurrencySettings(usageCurrency) { next ->
+                        setCurrency(next)
+                        refreshWidgets()
+                        back()
+                    }
+                    "export" -> ExportUsageSettings(snapshot)
                     "editor" -> EditOverview(layout, { next ->
                         sync.storage.write(OVERVIEW_QUEUE_KEY, next)
                         layout = next
@@ -425,6 +452,13 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                     "collectors" -> CollectorSettings(snapshot, collectorDisplay) { next ->
                         sync.storage.write(COLLECTOR_DISPLAY, next)
                         collectorDisplay = next
+                    }
+                    "subscriptionEdit" -> {
+                        val record = state.subscriptions?.data?.subscriptions?.firstOrNull { it.id == subscriptionId }
+                        if (subscriptionId != null && record == null) Text("此订阅已移除")
+                        else SubscriptionEditor(record, snapshot?.toolSources.orEmpty().map { it.id },
+                            enabled = !busy && state.subscriptions?.stale != true,
+                            save = ::writeSubscription, remove = { writeSubscription(null) })
                     }
                     "quotaDetail" -> QuotaDetail(snapshot.quotaOrder(limitKind, emptyList()).firstOrNull { it.sortId == quotaAccountId },
                         state.quotaScope, snapshot?.retrievedAt)
@@ -596,7 +630,11 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             }
                         }
                         1 -> QuotaScreen(snapshot, stale, limitKind, quotaLayout, quotaOrders[limitKind].orEmpty(),
-                            state.subscriptions,
+                            state.subscriptions, onSubscription = { record ->
+                                subscriptionId = record?.id
+                                subscriptionBase = state.subscriptions?.data?.updatedAt.orEmpty()
+                                screen = "subscriptionEdit"
+                            },
                             onAccount = { id -> quotaAccountId = id; screen = "quotaDetail" }) { limitKind = it }
                         2 -> {
                             ActivityPanels(activityPanel) { activityPanel = it }
@@ -648,7 +686,9 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                 }
                             },
                             onWear = { screen = "wear" },
-                            onAbout = { screen = "about" })
+                            onAbout = { screen = "about" },
+                            onCurrency = { screen = "currency" },
+                            onExport = { screen = "export" })
                     }
                 }
             }

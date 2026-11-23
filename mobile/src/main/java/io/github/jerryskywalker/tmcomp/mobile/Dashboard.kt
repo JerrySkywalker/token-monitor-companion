@@ -76,7 +76,6 @@ private fun Snapshot.observedPeriod(range: Range, device: String? = null): Perio
         models = merge(days.flatMap { it.models }),
     )
 }
-internal fun money(value: Double?) = value?.let { "USD " + displayNumber(it) } ?: "—"
 
 internal data class ToolSummary(
     val id: String, val label: String, val usage: UsageEntry?, val readings: List<Reading>, val sources: List<ToolSource>,
@@ -122,14 +121,17 @@ internal fun components(period: Period?) = listOf(
 
 internal fun cardLines(card: OverviewCard, snapshot: Snapshot, scope: DashboardScope,
     favorites: List<FavoriteQuota>? = null, interval: TrendInterval = TrendInterval.NATIVE,
-    favoriteDisplay: FavoriteQuotaDisplay = FavoriteQuotaDisplay()): List<Pair<String, String>> {
+    favoriteDisplay: FavoriteQuotaDisplay = FavoriteQuotaDisplay(),
+    currency: UsageCurrency = UsageCurrency()): List<Pair<String, String>> {
     val period = snapshot.period(scope)
     return when (card) {
         OverviewCard.CONTRIBUTIONS -> {
-            val counts = calendarCounts(snapshot.calendarRows().values.toList(), java.time.LocalDate.now())
+            val today = java.time.LocalDate.now()
+            val first = today.minusDays(83).toString()
+            val counts = calendarCounts(snapshot.calendarRows().values.filter { it.date >= first }, today)
             listOf("活跃天数" to counts.active.toString())
         }
-        OverviewCard.SUMMARY -> listOf("Tokens" to displayNumber(period?.tokens), "预估成本" to money(period?.costUsd))
+        OverviewCard.SUMMARY -> listOf("Tokens" to displayNumber(period?.tokens), "预估成本" to formatMoney(period?.costUsd, currency))
         OverviewCard.TREND -> snapshot.trend(scope, interval = interval).points.filter { it.tokens != null }.takeLast(3)
             .map { it.label.takeLast(5) to displayNumber(it.tokens) }
         OverviewCard.COMPOSITION -> components(period).map { (label, value) -> label to displayNumber(value) }
@@ -196,7 +198,7 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
     favoriteDisplay: FavoriteQuotaDisplay, candleColors: CandleColors, layout: OverviewLayout,
     editFavorites: () -> Unit, detail: (OverviewCard, String?) -> Unit) {
     val period = snapshot.period(scope)
-    val lines = cardLines(card, snapshot, scope, favorites, interval, favoriteDisplay)
+    val lines = cardLines(card, snapshot, scope, favorites, interval, favoriteDisplay, LocalUsageCurrency.current)
     val compact = layout == OverviewLayout.COMPACT
     val typography = MaterialTheme.typography
     Card(

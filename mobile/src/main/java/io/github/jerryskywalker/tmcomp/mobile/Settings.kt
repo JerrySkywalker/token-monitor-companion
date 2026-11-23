@@ -46,6 +46,8 @@ internal fun SettingsHome(
     onWidget: () -> Unit,
     onWear: () -> Unit,
     onAbout: () -> Unit,
+    onCurrency: () -> Unit,
+    onExport: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         ServerConnectionCard(origin.substringAfter("://"), reachable, onServer)
@@ -74,6 +76,11 @@ internal fun SettingsHome(
             }
         }
         SettingsGroup {
+            SettingRow("成本币种", "预估成本与汇率", R.drawable.nav_quota,
+                value = LocalUsageCurrency.current.code, onClick = onCurrency)
+            SettingsDivider()
+            SettingRow("导出用量", "CSV 和 JSON", onClick = onExport)
+            SettingsDivider()
             SettingRow("关于", "开源项目、鸣谢与检查更新", R.drawable.settings_info,
                 value = "v${BuildConfig.VERSION_NAME}", onClick = onAbout)
         }

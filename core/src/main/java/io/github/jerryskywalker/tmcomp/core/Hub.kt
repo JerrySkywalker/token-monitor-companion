@@ -13,6 +13,7 @@ class HubException(val status: Int) : IOException(
     when (status) {
         401, 403 -> "Hub 拒绝授权，请核对 Secret"
         404 -> "该地址没有 Token Monitor Hub API"
+        409 -> "Hub 订阅已在其他设备更新。已刷新记录，请核对后再保存。"
         else -> "Hub 返回 HTTP $status"
     }
 )
@@ -54,6 +55,15 @@ class Hub(private val connection: HubConnection) {
         }
     }
 
+    suspend fun editSubscription(id: String?, fields: kotlinx.serialization.json.JsonObject?,
+        base: String): HubSubscriptions = withContext(Dispatchers.IO) {
+        val source = request("/api/subscriptions", 4_000, 1024 * 1024).useJson<kotlinx.serialization.json.JsonObject>()
+        val body = subscriptionPatch(id, fields, source, base)
+        request("/api/subscriptions", 6_000, 1024 * 1024, body.toString()).useJson<HubSubscriptions>().also {
+            if (!it.ok) throw IOException("Hub 未确认保存订阅")
+        }
+    }
+
     suspend fun snapshot(previous: Snapshot? = null, extendedTrends: Boolean = false,
         includeAnalytics: Boolean = false): Snapshot = withContext(Dispatchers.IO) {
         val stats = request("/api/stats", 12_000, 16 * 1024 * 1024).useJson<HubStats>()
@@ -71,22 +81,41 @@ class Hub(private val connection: HubConnection) {
                 null
             }
         } else null
-        val next = projectHub(stats, history, now, previous?.history.orEmpty(), days, previous?.analytics, includeAnalytics)
+        val revision = (stats.syncSettingsRevisions?.get("limitAccountPresentation") as? kotlinx.serialization.json.JsonPrimitive)
+            ?.content?.toIntOrNull()?.takeIf { it > 0 }
+        val settings = if (!includeAnalytics || revision == null) null
+        else if (previous?.accountPresentation?.revision == revision) previous.accountPresentation
+        else try {
+            request("/api/sync/settings/limitAccountPresentation", 3_000, 1024 * 1024).useJson<AccountPresentation>()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            previous?.accountPresentation
+        }
+        val next = projectHub(stats, history, now, previous?.history.orEmpty(), days, previous?.analytics, includeAnalytics, settings)
         if (extendedTrends) next.copy(
             trendSamples = captureTrend(next, previous?.trendSamples.orEmpty(), now),
             historyCheckedAt = if (fetchHistory) now.toString() else previous?.historyCheckedAt,
         ) else next
     }
 
-    private fun request(path: String, timeout: Int, maxBytes: Int): String {
+    private fun request(path: String, timeout: Int, maxBytes: Int, body: String? = null): String {
         val http = URI(connection.origin + path).toURL().openConnection() as HttpURLConnection
         try {
-            http.requestMethod = "GET"
+            http.requestMethod = if (body == null) "GET" else "PUT"
             http.connectTimeout = timeout
             http.readTimeout = timeout
             http.instanceFollowRedirects = false
             http.setRequestProperty("Accept", "application/json")
             http.setRequestProperty("Authorization", "Bearer " + connection.secret)
+            if (body != null) {
+                val bytes = body.encodeToByteArray()
+                if (bytes.size > maxBytes) throw IOException("订阅写入数据过大")
+                http.setRequestProperty("Content-Type", "application/json")
+                http.setFixedLengthStreamingMode(bytes.size)
+                http.doOutput = true
+                http.outputStream.use { it.write(bytes) }
+            }
             val status = http.responseCode
             if (status !in 200..299) throw HubException(status)
             return http.inputStream.use { stream ->

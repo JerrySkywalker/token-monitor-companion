@@ -8,7 +8,8 @@ import androidx.compose.ui.unit.dp
 import io.github.jerryskywalker.tmcomp.core.displayNumber
 
 @Composable
-internal fun SubscriptionsSection(state: SubscriptionState?, compact: Boolean) {
+internal fun SubscriptionsSection(state: SubscriptionState?, compact: Boolean, monthUsd: Double?,
+    onEdit: (io.github.jerryskywalker.tmcomp.core.HubSubscription?) -> Unit) {
     val records = state?.data?.subscriptions
     if (records == null) {
         Text(when {
@@ -20,6 +21,8 @@ internal fun SubscriptionsSection(state: SubscriptionState?, compact: Boolean) {
     }
     if (state.stale) Text("正在显示上次同步的订阅", style = MaterialTheme.typography.labelMedium)
     if (records.isEmpty()) Text("Hub 还没有订阅记录。", style = MaterialTheme.typography.bodyMedium)
+    SubscriptionCostComparison(records, monthUsd)
+    TextButton({ onEdit(null) }, enabled = !state.stale) { Text("添加订阅或充值") }
     records.forEach { record ->
         val provider = when (record.provider) {
             "codex" -> "Codex / ChatGPT"
@@ -54,6 +57,7 @@ internal fun SubscriptionsSection(state: SubscriptionState?, compact: Boolean) {
                     LedgerLine("下次续费", renewal)
                 }
                 record.endDate?.takeIf(String::isNotBlank)?.let { LedgerLine("到期日", it) }
+                TextButton({ onEdit(record) }, enabled = !state.stale) { Text("编辑订阅记录") }
             }
         }
     }

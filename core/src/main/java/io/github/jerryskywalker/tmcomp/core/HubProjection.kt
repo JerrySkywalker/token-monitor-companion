@@ -20,6 +20,7 @@ internal data class HubStats(
     val sessionDetailsOmitted: JsonObject? = null,
     val periodProjectsOmitted: JsonObject? = null,
     val projectsIncomplete: Boolean? = null,
+    val syncSettingsRevisions: JsonObject? = null,
 )
 
 @Serializable
@@ -189,7 +190,8 @@ private fun calendarWeek(rows: List<TrendDay>, originals: Map<LocalDate, JsonObj
 }
 
 internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, previous: List<TrendDay> = emptyList(),
-    historyDays: Int = 30, previousAnalytics: UsageAnalytics? = null, includeAnalytics: Boolean = false): Snapshot {
+    historyDays: Int = 30, previousAnalytics: UsageAnalytics? = null, includeAnalytics: Boolean = false,
+    accountPresentation: AccountPresentation? = null): Snapshot {
     val upstream = stats.updatedAt.instant()
     val freshness = (stats.staleAfterMs.number() ?: 1_800_000.0).coerceIn(60_000.0, 604_800_000.0).toLong()
     val readings = mutableListOf<Reading>()
@@ -199,14 +201,19 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
         val provider = account["provider"].label() ?: "Unknown provider"
         val providerId = if (provider == "github-copilot") "copilot" else provider
         val label = account["providerLabel"].label() ?: providerLabels[provider] ?: provider
-        val plan = account["accountLabel"].orElse(account["accountName"]).label()
-        val key = account["accountKey"].orElse(account["accountId"]).orElse(account["id"]).orElse(JsonPrimitive(plan.orEmpty()))
-            ?: JsonPrimitive("")
+        val reportedAccount = account["accountLabel"].orElse(account["accountName"]).label()
+        val key = account["accountKey"].orElse(account["accountId"]).orElse(account["id"])
+            .orElse(JsonPrimitive(reportedAccount.orEmpty())) ?: JsonPrimitive("")
+        val shared = accountPresentation?.value?.let { it[provider] ?: it[providerId] }
+        val keyText = key.string()
+        val plan = keyText?.let { shared?.labels?.get(it) }?.trim()?.take(70)?.takeIf { it.isNotEmpty() }
+            ?: reportedAccount
+        val rank = keyText?.let { shared?.order?.indexOf(it) }?.takeIf { it >= 0 }
         val identity = stableId(JsonPrimitive(provider), key)
         val observed = account["updatedAt"].instant() ?: stats.limits?.updatedAt.instant()
         val source = account["source"].label()
         val status = account["status"].label()
-        sources += ToolSource(providerId, label, identity, status ?: "unknown", source, observed?.toString())
+        sources += ToolSource(providerId, label, identity, status ?: "unknown", source, observed?.toString(), rank, plan)
         val windows = (account["windows"] as? JsonArray).orEmpty().take(24).filterIsInstance<JsonObject>().toMutableList()
         val balance = account["balance"] as? JsonObject
         val legacy = account["balanceUsd"].number()
@@ -262,7 +269,8 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
         stats.periods.today.toPeriod(), stats.periods.month.toPeriod(), readings, stats.periods.allTime?.toPeriod(),
         stats.periods.week?.toPeriod() ?: calendarWeek(history, originals), history, collectors, sources,
         subscriptionsUpdatedAt = stats.subscriptionsUpdatedAt,
-        analytics = if (includeAnalytics) analytics(stats, fallback, previousAnalytics, now) else null)
+        analytics = if (includeAnalytics) analytics(stats, fallback, previousAnalytics, now) else null,
+        accountPresentation = accountPresentation)
 }
 
 private fun JsonObject.dailyBreakdown(key: String) = (this[key] as? JsonObject)?.entries.orEmpty()
@@ -361,8 +369,9 @@ private fun analytics(stats: HubStats, fallback: HubHistory?, previous: UsageAna
         val id = device.deviceId.string()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         stableId(JsonPrimitive("device"), JsonPrimitive(id)) to device
     }
+    val deviceBudget = minOf(200, 600 / keys.size.coerceAtLeast(1))
     val sessions = keys.associate { (key, device) ->
-        key to device.periods.sessionWindows(device.sessionDetailsOmitted, { _, _ -> listOf(key) }, 200)
+        key to device.periods.sessionWindows(device.sessionDetailsOmitted, { _, _ -> listOf(key) }, deviceBudget)
     }
     val byRow = mutableMapOf<Pair<String, String>, MutableList<String>>()
     for ((key, device) in keys) {

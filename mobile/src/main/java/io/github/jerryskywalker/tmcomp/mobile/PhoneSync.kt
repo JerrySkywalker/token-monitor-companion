@@ -139,6 +139,23 @@ class PhoneSync(context: Context) {
         usage?.getOrThrow()
     }
 
+    suspend fun editSubscription(id: String?, fields: kotlinx.serialization.json.JsonObject?, base: String) = mutex.withLock {
+        val configured = requireNotNull(storage.credentials()) { "请先配置 Hub" }
+        val hub = Hub(configured)
+        val previous = state()
+        val updated = try {
+            hub.editSubscription(id, fields, base)
+        } catch (failure: HubException) {
+            if (failure.status == 409) {
+                val latest = attempt { hub.subscriptions() }.getOrNull()
+                if (latest != null) save(previous.copy(subscriptions =
+                    SubscriptionState(latest, Instant.now().epochSecond, latest.updatedAt)))
+            }
+            throw failure
+        }
+        save(previous.copy(subscriptions = SubscriptionState(updated, Instant.now().epochSecond, updated.updatedAt)))
+    }
+
     private suspend fun recordQuotas(scope: String, snapshot: Snapshot) {
         attempt { QuotaHistory(context).use { it.record(scope, snapshot) } }
     }
@@ -259,7 +276,7 @@ class PhoneSync(context: Context) {
     private suspend fun send(watch: WatchConfig, link: WatchLink, snapshot: Snapshot?, detached: Boolean = false) {
         val usage = snapshot?.takeIf { !detached && watch.mode == Mode.PHONE && !watch.paused }
         if (usage != null) {
-            val trends = WatchTrendPacket(link.binding, usage.retrievedAt, usage.history.takeLast(366).map { it.copy(tools = emptyList()) },
+            val trends = WatchTrendPacket(link.binding, usage.retrievedAt, usage.history.takeLast(366).map { it.copy(tools = emptyList(), models = emptyList()) },
                 usage.trendSamples.takeLast(325).map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) })
             attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(trends)) }
         }

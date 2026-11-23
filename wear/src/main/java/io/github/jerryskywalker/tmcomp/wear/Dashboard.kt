@@ -57,7 +57,7 @@ private fun countdown(at: String?, now: Instant): String {
 internal fun StopWatchDashboard(
     data: Snapshot, config: WatchConfig?, status: String, ringChoice: String?, opensSettings: () -> Unit, refresh: () -> Unit,
 ) {
-    val names = listOf("总览", "额度", "趋势", "设备")
+    val names = listOf("总览", "额度", "趋势", "活动", "设备")
     val pager = rememberPagerState { names.size }
     val action = rememberCoroutineScope()
     var quota by rememberSaveable { mutableIntStateOf(0) }
@@ -66,7 +66,7 @@ internal fun StopWatchDashboard(
     val now = Instant.now()
     val waitingForPhone = status == "等待手机连接"
     val cached = data.stale || locallyStale(data.upstreamAt, data.freshnessMs) ||
-        config?.paused == true || waitingForPhone || status.contains("失败") || status.contains("不可达")
+        config?.paused == true || waitingForPhone || status.contains("失败") || status.contains("不可达") || status.contains("缓存")
     val ringKey = ringChoice ?: data.readings.firstOrNull { it.id == config?.pinnedId }?.toolKey
     val provider = data.readings.firstOrNull { it.toolKey == ringKey }?.provider ?: ringKey
     val ringCategory = if (cycle) WatchQuotaCategory.CYCLE else WatchQuotaCategory.SHORT
@@ -115,7 +115,8 @@ internal fun StopWatchDashboard(
                             groups.forEach { group -> WatchProviderQuota(group, data.freshnessMs, cached, now, display.oled) }
                         }
                         2 -> WatchTrend(data, display.trend, if (config?.mode == Mode.DIRECT) config.refreshMinutes * 2 else 20)
-                        3 -> {
+                        3 -> WatchRecentActivity(data)
+                        4 -> {
                             if (data.collectors.isEmpty()) Text("暂无设备数据", fontSize = 11.sp, color = muted)
                             data.collectors.forEach { device ->
                                 Column(Modifier.fillMaxWidth().padding(bottom = 3.dp)
@@ -271,4 +272,28 @@ private fun WatchRow(name: String, value: String, color: Color = bright) {
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value, color = bright, fontSize = 10.sp, lineHeight = 11.sp, maxLines = 1)
     }
+}
+
+@Composable
+private fun WatchRecentActivity(data: Snapshot) {
+    val rows = data.daysFor(Range.LAST_7)
+    val counts = calendarCounts(rows, java.time.LocalDate.now())
+    val values = rows.map { it.tokens }
+    val peak = values.filterNotNull().maxOrNull()?.coerceAtLeast(1) ?: 1
+    WatchRow("近 7 天", displayCompactTokens(values.filterNotNull().takeIf { it.isNotEmpty() }?.sum()))
+    WatchRow("活跃天数", "${counts.active} / 7")
+    WatchRow("最长连续", "${counts.longestStreak} 天")
+    Canvas(Modifier.fillMaxWidth().height(30.dp)
+        .semantics { contentDescription = "最近七天活动，${counts.known} 天有记录" }) {
+        val cell = size.width / values.size
+        values.forEachIndexed { i, tokens ->
+            val bar = when (tokens) {
+                null, 0L -> 2.dp.toPx()
+                else -> (size.height * tokens.toFloat() / peak).coerceAtLeast(2.dp.toPx())
+            }
+            drawRect(if (tokens == null) track else Color(0xff51c79f), Offset(i * cell, size.height - bar),
+                Size(cell * .7f, bar))
+        }
+    }
+    if (counts.known == 0) Text("暂无历史读数", fontSize = 10.sp, color = muted)
 }
