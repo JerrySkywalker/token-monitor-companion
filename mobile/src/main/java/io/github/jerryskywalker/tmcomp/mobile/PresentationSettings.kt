@@ -146,8 +146,13 @@ internal fun <T> ChoiceSetting(title: String, selected: T, choices: List<T>, lab
 }
 
 @Composable
-internal fun DevicesTab(snapshot: Snapshot?, display: CollectorDisplay, onDevice: (String) -> Unit, onWear: () -> Unit) {
-    SettingsGroup { SettingRow("管理 Wear OS 手表", icon = R.drawable.settings_watch, onClick = onWear) }
+internal fun DevicesTab(snapshot: Snapshot?, display: CollectorDisplay, onDevice: (String) -> Unit,
+    onWear: () -> Unit, onDiagnostics: () -> Unit) {
+    SettingsGroup {
+        SettingRow("管理 Wear OS 手表", icon = R.drawable.settings_watch, onClick = onWear)
+        SettingsDivider()
+        SettingRow("采集诊断", icon = R.drawable.settings_server, onClick = onDiagnostics)
+    }
     SettingsHeading("Hub 采集设备")
     if (snapshot?.collectors.isNullOrEmpty()) Text("Hub 暂未上报设备。")
     orderedCollectors(snapshot, display.order).forEach { device ->

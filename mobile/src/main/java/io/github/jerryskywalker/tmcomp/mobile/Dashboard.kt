@@ -55,23 +55,25 @@ internal fun Snapshot.period(scope: DashboardScope): Period? {
     val device = scope.device?.let { key -> collectors.firstOrNull { it.key == key } ?: return null }
     return when (scope.range) {
         Range.TODAY -> device?.today ?: today
-        Range.WEEK -> if (device == null) week ?: observedPeriod(scope.range) else null
+        Range.WEEK -> if (device == null) week ?: observedPeriod(scope.range) else observedPeriod(scope.range, scope.device)
         Range.MONTH -> device?.month ?: month
         Range.TOTAL -> if (device == null) allTime else device.allTime
         else -> if (scope.range.rollingHours > 0) hourlyUsage(scope.range, scope.device)
-        else if (device == null) observedPeriod(scope.range) else null
+        else observedPeriod(scope.range, scope.device)
     }
 }
 
-private fun Snapshot.observedPeriod(range: Range): Period {
-    val days = daysFor(range)
+private fun Snapshot.observedPeriod(range: Range, device: String? = null): Period {
+    val days = daysFor(range, device = device)
+    fun merge(entries: List<UsageEntry>) = entries.groupBy { it.key }.values.map { rows ->
+        rows.first().copy(tokens = rows.sumOf { it.tokens }, costUsd =
+            rows.mapNotNull { it.costUsd }.takeIf { it.size == rows.size }?.sum())
+    }.sortedByDescending { it.tokens }
     return Period(
         tokens = days.mapNotNull { it.tokens }.takeIf { it.isNotEmpty() }?.sum(),
         costUsd = days.mapNotNull { it.costUsd }.takeIf { it.isNotEmpty() }?.sum(),
-        tools = days.flatMap { it.tools }.groupBy { it.key }.values.map { rows ->
-            rows.first().copy(tokens = rows.sumOf { it.tokens }, costUsd =
-                rows.mapNotNull { it.costUsd }.takeIf { it.size == rows.size }?.sum())
-        }.sortedByDescending { it.tokens },
+        tools = merge(days.flatMap { it.tools }),
+        models = merge(days.flatMap { it.models }),
     )
 }
 internal fun money(value: Double?) = value?.let { "USD " + displayNumber(it) } ?: "—"

@@ -33,6 +33,8 @@ import io.github.jerryskywalker.tmcomp.core.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class WatchQrPurpose(val prompt: String) {
     HUB("扫描手表「从手机导入 Hub」中的配对码"),
@@ -129,7 +131,29 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     val dashboardScope = DashboardScope(Range.valueOf(range), collector)
     val activityScope = dashboardScope.copy(range = activityRange ?: dashboardScope.range)
     val interval = trendIntervals.forRange(dashboardScope.range)
-    val snapshot = state.snapshot
+    val titleCache by sync.sessionTitles.collectAsState()
+    val visibleTitles = titleCache?.takeIf { it.first == state.quotaScope && state.usageError == null }?.second.orEmpty()
+    var deviceDays by remember(state.quotaScope) { mutableStateOf<Map<String, List<TrendDay>>>(emptyMap()) }
+    val rawSnapshot = state.snapshot
+    val snapshot = remember(rawSnapshot, deviceDays) {
+        if (deviceDays.isEmpty()) rawSnapshot else rawSnapshot?.let {
+            it.copy(analytics = (it.analytics ?: UsageAnalytics()).copy(deviceDaily = deviceDays))
+        }
+    }
+    val needsDeviceHistory = tab == 0 || tab == 2
+    LaunchedEffect(collector, credentials?.origin, credentials?.secret, state.quotaScope, needsDeviceHistory) {
+        val key = collector?.takeIf { needsDeviceHistory } ?: return@LaunchedEffect
+        val configured = credentials ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val rows = try { Hub(configured).deviceHistory(key) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (rows != null) deviceDays = deviceDays + (key to rows)
+                delay(5 * 60_000)
+            }
+        }
+    }
     val period = snapshot?.period(dashboardScope)
     val stale = state.usageError != null || snapshot?.let { it.stale || locallyStale(it.upstreamAt, it.freshnessMs) } == true
 
@@ -291,6 +315,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "quotaLayout" -> "额度页布局"
         "favorites" -> "关注额度"
         "collectors" -> "Hub 采集设备"
+        "collectorDiagnostics" -> "采集诊断"
         "wear", "watch" -> "Wear OS"
         "watchDisplay", "watchPreset" -> "手表显示设置"
         "server" -> "Hub 详情"
@@ -396,6 +421,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         refreshWidgets()
                         back()
                     }
+                    "collectorDiagnostics" -> CollectorDiagnostics(snapshot)
                     "collectors" -> CollectorSettings(snapshot, collectorDisplay) { next ->
                         sync.storage.write(COLLECTOR_DISPLAY, next)
                         collectorDisplay = next
@@ -576,7 +602,15 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             ActivityPanels(activityPanel) { activityPanel = it }
                             when (activityPanel) {
                                 ActivityPanel.CALENDAR -> ContributionScreen(snapshot)
-                                ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device)
+                                ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device, visibleTitles)
+                                ActivityPanel.MODELS -> {
+                                    ScopePicker(snapshot, dashboardScope, { next ->
+                                        activityRange = null
+                                        setScope(next)
+                                    }, pinnedRanges)
+                                    ModelsScreen(snapshot, dashboardScope)
+                                }
+                                ActivityPanel.PROJECTS -> ProjectsScreen(snapshot, activityScope.device)
                                 ActivityPanel.TREND -> ActivityScreen(snapshot, activityScope, pinnedRanges, trendStyle,
                             trendIntervals.forRange(activityScope.range), candleColors,
                             onScope = { next ->
@@ -599,7 +633,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         }, onWear = {
                             tab = 4
                             screen = "wear"
-                        })
+                        }, onDiagnostics = { screen = "collectorDiagnostics" })
                         else -> SettingsHome(credentials?.origin.orEmpty(), hubReachable, quotaLayout,
                             overviewLayout = overviewLayout, theme = theme, watchCount = state.watches.size,
                             onServer = { screen = "server" },

@@ -251,9 +251,12 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
     val collectors = stats.devices.take(20).mapIndexedNotNull { index, device ->
         val id = device.deviceId.string()?.takeIf(String::isNotEmpty) ?: return@mapIndexedNotNull null
         val at = device.receivedAt.instant() ?: device.updatedAt.instant()
-        Collector(stableId(JsonPrimitive("device"), JsonPrimitive(id)), device.hostname.label() ?: "设备 ${index + 1}",
-            device.periods?.today.toPeriod(false), device.periods?.month.toPeriod(false),
-            device.periods?.allTime?.toPeriod(false), at?.toString(), isStale(at, now, freshness))
+        Collector(stableId(JsonPrimitive("device"), JsonPrimitive(id)),
+            device.displayName?.take(70)?.takeIf { it.isNotBlank() } ?: device.hostname.label() ?: "设备 ${index + 1}",
+            device.periods?.today.toPeriod(includeAnalytics), device.periods?.month.toPeriod(includeAnalytics),
+            device.periods?.allTime?.toPeriod(includeAnalytics), at?.toString(), isStale(at, now, freshness),
+            os = listOfNotNull(device.osName, device.osVersion).joinToString(" ").takeIf { it.isNotEmpty() },
+            health = if (includeAnalytics) device.health() else emptyList())
     }
     return Snapshot(1, freshness, now.toString(), upstream?.toString(), isStale(upstream, now, freshness),
         stats.periods.today.toPeriod(), stats.periods.month.toPeriod(), readings, stats.periods.allTime?.toPeriod(),
@@ -290,6 +293,7 @@ private fun JsonObject.session(key: String, deviceKeys: List<String>): SessionUs
     val live = this["liveActivity"] as? JsonObject
     return SessionUsage(
         key, tool, id,
+        title = this["title"].label(),
         project = this["projectLabel"].label(),
         tokens = this["totalTokens"].count(), costUsd = this["costUsd"].number(),
         unpricedTokens = this["unpricedTokens"].count(),
@@ -377,4 +381,28 @@ private fun analytics(stats: HubStats, fallback: HubHistory?, previous: UsageAna
                 device.allTimeProjectsIncomplete == true || device.allTimeProjectsOmitted == true || device.projectsEnabled == false)
         },
     )
+}
+
+internal fun HubDevices.historyFor(key: String): List<TrendDay>? {
+    val device = devices.firstOrNull {
+        val id = it.deviceId.string()
+        id != null && stableId(JsonPrimitive("device"), JsonPrimitive(id)) == key
+    } ?: return null
+    if (device.historyAvailable == false) return null
+    return device.history?.daily?.takeLast(370)?.mapNotNull { row ->
+        val date = row?.get("date").string()
+        if (row == null || date == null || runCatching { LocalDate.parse(date) }.isFailure) null else row.trendDay(date)
+    }
+}
+
+private fun HubDevice.health(): List<ToolHealth> {
+    val clients = clientHealth?.get("clients") as? JsonObject ?: return emptyList()
+    return clients.entries.take(100).mapNotNull { (id, raw) ->
+        val row = raw as? JsonObject ?: return@mapNotNull null
+        val collection = row["collection"] as? JsonObject
+        val source = row["source"] as? JsonObject
+        ToolHealth(id, row["overall"].label(), collection?.get("state").label(),
+            source?.get("state").label(), collection?.get("lastSuccessAt").instant()?.toString(),
+            (row["diagnostics"] as? JsonArray).orEmpty().take(8).mapNotNull { (it as? JsonObject)?.get("code").label() })
+    }
 }

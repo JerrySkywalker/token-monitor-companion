@@ -56,6 +56,7 @@ internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: 
         }
         val series = remember(data, scope, interval, now) { data.trend(scope, interval = interval, now = now) }
         TrendPlot(series, style, cost, candleColors = colors)
+        TrendBreakdown(data, scope)
         Text("工具分布 · Tokens", style = MaterialTheme.typography.titleMedium)
         val rows = tools(data, period).filter { it.usage != null }.sortedByDescending { it.usage?.tokens }
         if (rows.isEmpty()) Text("所选范围暂无工具用量", style = MaterialTheme.typography.bodySmall)

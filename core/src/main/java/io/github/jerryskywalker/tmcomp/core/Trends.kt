@@ -81,10 +81,11 @@ fun Range.startDay(today: LocalDate): LocalDate = when (this) {
     else -> today
 }
 
-fun Snapshot.daysFor(range: Range, today: LocalDate = LocalDate.now()): List<TrendDay> {
+fun Snapshot.daysFor(range: Range, today: LocalDate = LocalDate.now(), device: String? = null): List<TrendDay> {
     val start = range.startDay(today)
     val count = ChronoUnit.DAYS.between(start, today).toInt() + 1
-    val rows = history.associateBy { it.date }
+    val source = if (device == null) history else analytics?.deviceDaily?.get(device).orEmpty()
+    val rows = source.associateBy { it.date }
     return List(count) { offset ->
         val key = start.plusDays(offset.toLong()).toString()
         rows[key] ?: TrendDay(key)
@@ -96,10 +97,10 @@ fun Snapshot.trend(
     maxGapMinutes: Long = 20, interval: TrendInterval = TrendInterval.NATIVE, now: Instant = Instant.now(),
 ): TrendSeries {
     if (!range.intraday) {
-        val days = daysFor(range, today)
+        val days = daysFor(range, today, device)
         val points = days.mapIndexed { index, row ->
             TrendPoint(row.date, index.toFloat() / (days.lastIndex.coerceAtLeast(1)),
-                row.tokens.takeIf { device == null }, row.costUsd.takeIf { device == null })
+                row.tokens, row.costUsd)
         }
         val buckets = if (interval.days > 0) points.chunked(interval.days) else null
         return TrendSeries(buckets?.map(::sumBucket) ?: points, days.first().date, days.last().date,

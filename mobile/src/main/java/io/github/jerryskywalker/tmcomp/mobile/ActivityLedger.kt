@@ -25,18 +25,15 @@ import java.time.Year
 import java.time.format.DateTimeFormatter
 
 internal enum class ActivityPanel(val label: String) {
-    TREND("趋势"), CALENDAR("贡献日历"), SESSIONS("会话"),
+    TREND("趋势"), CALENDAR("贡献日历"), SESSIONS("会话"), MODELS("模型"), PROJECTS("项目"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActivityPanels(selected: ActivityPanel, select: (ActivityPanel) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        ActivityPanel.entries.forEachIndexed { index, panel ->
-            SegmentedButton(panel == selected, { select(panel) },
-                SegmentedButtonDefaults.itemShape(index, ActivityPanel.entries.size), icon = {}) {
-                Text(panel.label, maxLines = 1)
-            }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        ActivityPanel.entries.forEach { panel ->
+            FilterChip(panel == selected, { select(panel) }, { Text(panel.label, maxLines = 1) })
         }
     }
 }
@@ -173,7 +170,7 @@ private fun ContributionGrid(start: LocalDate, end: LocalDate, rows: Map<String,
 }
 
 @Composable
-internal fun SessionsScreen(snapshot: Snapshot?, device: String?) {
+internal fun SessionsScreen(snapshot: Snapshot?, device: String?, liveTitles: Map<String, String>) {
     var today by rememberSaveable { mutableStateOf(true) }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable(device) { mutableStateOf<String?>(null) }
@@ -181,9 +178,17 @@ internal fun SessionsScreen(snapshot: Snapshot?, device: String?) {
     val analytics = snapshot?.analytics
     val window = if (device == null) analytics?.sessions?.get(key) else analytics?.deviceSessions?.get(device)?.get(key)
     val rows = window?.rows.orEmpty()
+    var grouped by rememberSaveable { mutableStateOf(true) }
+    val now by produceState(java.time.Instant.now()) {
+        while (true) {
+            value = java.time.Instant.now()
+            kotlinx.coroutines.delay(10_000)
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(today, { today = true; selected = null }, { Text("今日") })
         FilterChip(!today, { today = false; selected = null }, { Text("本月") })
+        FilterChip(grouped, { grouped = !grouped; selected = null }, { Text("合并关联会话") })
     }
     if (window?.supported != true) {
         Text(if (snapshot == null) "等待 Hub 快照" else "此范围暂无 Hub 会话数据")
@@ -191,10 +196,17 @@ internal fun SessionsScreen(snapshot: Snapshot?, device: String?) {
     }
     if (window.omitted > 0) Text("部分会话未同步或超出显示范围（${window.omitted} 条）",
         style = MaterialTheme.typography.labelMedium)
-    val current = rows.firstOrNull { it.key == selected }
+    val groups = remember(rows, grouped) { if (grouped) groupSessions(rows) else rows.map { SessionGroup(listOf(it)) } }
+    val current = groups.firstOrNull { it.first.key == selected }
     if (current != null) {
+        androidx.activity.compose.BackHandler { selected = null }
         TextButton({ selected = null }) { Text("返回会话列表") }
-        SessionDetail(current, snapshot?.collectors.orEmpty())
+        if (current.members.size > 1) {
+            SettingsHeading("关联会话 · ${current.members.size} 条")
+            LedgerLine("合计 Tokens", displayNumber(current.tokens))
+            LedgerLine("合计预估成本", money(current.costUsd))
+        }
+        current.members.forEach { row -> SessionDetail(row.copy(title = liveTitles[row.key]), snapshot?.collectors.orEmpty(), now) }
         return
     }
     if (rows.isEmpty()) {
@@ -203,18 +215,23 @@ internal fun SessionsScreen(snapshot: Snapshot?, device: String?) {
     }
     OutlinedTextField(query, { query = it }, label = { Text("筛选工具、项目或会话 ID") },
         singleLine = true, modifier = Modifier.fillMaxWidth())
-    val filtered = remember(rows, query) {
+    val filtered = remember(groups, query, liveTitles) {
         val term = query.trim()
-        rows.filter { term.isEmpty() || listOf(it.tool, toolLabel(it.tool), it.project, it.sessionId).any { value ->
-            value?.contains(term, ignoreCase = true) == true
+        groups.filter { group -> term.isEmpty() || group.members.any { row ->
+            listOf(row.tool, toolLabel(row.tool), row.project, row.sessionId, liveTitles[row.key]).any { value ->
+                value?.contains(term, ignoreCase = true) == true
+            }
         } }
     }
     var limit by rememberSaveable(key, query, device) { mutableIntStateOf(24) }
-    filtered.take(limit).forEach { row ->
+    filtered.take(limit).forEach { group ->
+        val row = group.first
+        val status = if (today && snapshot?.stale != true) row.sessionState(now).label else null
+        val summary = listOfNotNull(sessionSupportingText(row, snapshot?.collectors.orEmpty()).takeIf { it.isNotBlank() },
+            status, "${group.members.size} 条关联".takeIf { group.members.size > 1 }).joinToString(" · ")
         SettingsGroup {
-            SettingRow(row.title ?: "${toolLabel(row.tool)} · ${row.sessionId.takeLast(12)}",
-                sessionSupportingText(row, snapshot?.collectors.orEmpty()), value = displayCompactTokens(row.tokens),
-                onClick = { selected = row.key })
+            SettingRow(liveTitles[row.key] ?: "${toolLabel(row.tool)} · ${row.sessionId.takeLast(12)}",
+                summary, value = displayCompactTokens(group.tokens), onClick = { selected = row.key })
         }
     }
     if (filtered.isEmpty()) Text("没有匹配的会话")
@@ -227,7 +244,7 @@ private fun sessionSupportingText(row: SessionUsage, collectors: List<Collector>
         .joinToString(" · ")
 
 @Composable
-internal fun SessionDetail(row: SessionUsage, collectors: List<Collector>) {
+internal fun SessionDetail(row: SessionUsage, collectors: List<Collector>, now: java.time.Instant) {
     SettingsHeading(row.title ?: "${toolLabel(row.tool)} · ${row.sessionId.takeLast(12)}")
     val contextTokens = row.context
     val contextLimit = row.contextLimit
@@ -238,6 +255,14 @@ internal fun SessionDetail(row: SessionUsage, collectors: List<Collector>) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
             LedgerLine("Tokens", displayNumber(row.tokens))
             LedgerLine("预估成本", money(row.costUsd))
+            LedgerLine("状态", row.sessionState(now).label)
+            row.latestModel?.let { LedgerLine("最近模型", it) }
+            row.reasoningEffort?.let { LedgerLine("推理强度", it) }
+            val output = row.timedOutput
+            val duration = row.timedDurationMs
+            if (output != null && duration != null && duration > 0) {
+                LedgerLine("估算生成速率", "${displayNumber(output * 1000.0 / duration)} tok/s")
+            }
             listOf("输入" to row.input, "缓存读取" to row.cacheRead, "缓存写入" to row.cacheWrite,
                 "输出" to row.output, "推理" to row.reasoning, "未计价 Tokens" to row.unpricedTokens).forEach { (label, value) ->
                 if (value != null) LedgerLine(label, displayNumber(value))

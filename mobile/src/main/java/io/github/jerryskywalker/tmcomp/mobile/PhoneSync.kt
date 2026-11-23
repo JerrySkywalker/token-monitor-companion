@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -70,6 +72,13 @@ class PhoneSync(context: Context) {
         return state
     }
     fun changes() = storage.changes(PHONE_VIEW_KEY).map { state() }
+    val sessionTitles get() = titles.asStateFlow()
+
+    private fun rememberSessionTitles(scope: String, snapshot: Snapshot) {
+        val entries = snapshot.analytics?.sessions.orEmpty().values.flatMap { it.rows } +
+            snapshot.analytics?.deviceSessions.orEmpty().values.flatMap { windows -> windows.values.flatMap { it.rows } }
+        titles.value = scope to entries.mapNotNull { row -> row.title?.let { row.key to it } }.toMap()
+    }
     fun watchUpdates() = transport.updates(FROM_WATCH).catch { }
     private fun link(id: String) = storage.read<WatchLink>(LINK_PREFIX + id)
 
@@ -92,6 +101,7 @@ class PhoneSync(context: Context) {
         val subscriptions = fetchSubscriptions(hub, snapshot, previous.subscriptions.takeIf { sameHub })
         recordQuotas(quotaScope, snapshot)
         storage.saveCredentials(credentials)
+        rememberSessionTitles(quotaScope, snapshot)
         save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
         schedule(context)
         syncWatches()
@@ -117,8 +127,10 @@ class PhoneSync(context: Context) {
                 val quotaScope = previous.quotaScope ?: UUID.randomUUID().toString()
                 recordQuotas(quotaScope, snapshot)
                 val subscriptions = fetchSubscriptions(hub, snapshot, previous.subscriptions)
+                rememberSessionTitles(quotaScope, snapshot)
                 save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
             } else {
+                titles.value = null
                 save(previous.copy(usageError = usage.exceptionOrNull()?.message ?: "Hub 连接暂不可用",
                     subscriptions = previous.subscriptions?.copy(stale = true)))
             }
@@ -237,6 +249,7 @@ class PhoneSync(context: Context) {
 
     suspend fun clear() = mutex.withLock {
         storage.saveCredentials(null)
+        titles.value = null
         save(state().copy(snapshot = null, usageError = null, quotaScope = null, subscriptions = null))
         attempt { QuotaHistory(context).use { it.clear() } }
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_NAME)
@@ -259,6 +272,7 @@ class PhoneSync(context: Context) {
     companion object {
         private const val PERIODIC_NAME = "phone-usage"
         private val mutex = Mutex()
+        private val titles = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
         private val idPattern = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
 

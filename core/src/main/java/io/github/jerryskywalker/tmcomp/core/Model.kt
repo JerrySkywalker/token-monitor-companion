@@ -45,6 +45,8 @@ data class Collector(
     val allTime: Period? = null,
     val updatedAt: String? = null,
     val stale: Boolean = false,
+    val os: String? = null,
+    val health: List<ToolHealth> = emptyList(),
 )
 
 @Serializable
@@ -110,7 +112,7 @@ data class Snapshot(
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
             historyCheckedAt = historyCheckedAt.takeIf { keepTrends },
             subscriptionsUpdatedAt = null,
-            collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null) },
+            collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList()) },
             readings = (listOfNotNull(readings.find { it.id == pin }) +
                 sorted.filter { it.kind == "quota" }.take(64) +
                 sorted.filter { it.kind == "balance" }.take(12)).distinctBy { it.id },

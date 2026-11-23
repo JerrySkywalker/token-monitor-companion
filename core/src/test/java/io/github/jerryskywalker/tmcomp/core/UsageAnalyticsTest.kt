@@ -44,9 +44,32 @@ class UsageAnalyticsTest {
         assertEquals(20L, row.contextLimit)
         assertEquals(false, row.turnEnded)
         assertEquals(1, row.deviceKeys.size)
-        assertNull(row.title)
+        assertEquals("private display text", row.title)
+        val saved = wireJson.decodeFromString<Snapshot>(wireJson.encodeToString(Snapshot.serializer(), snapshot))
+        assertNull(saved.analytics?.sessions?.get("today")?.rows?.single()?.title)
         assertEquals(50L, snapshot.history.last().models.single().tokens)
         assertNull(snapshot.forWatch(null, keepTrends = true).analytics)
         assertTrue(snapshot.forWatch(null, keepTrends = true).history.last().models.isEmpty())
+    }
+
+    @Test
+    fun sessionGroupingKeepsEachAccountingMemberOnce() {
+        val root = SessionUsage("codex:root", "codex", "root", tokens = 100, nativeSessionId = "native")
+        val continuation = SessionUsage("codex:continued", "codex", "continued", tokens = 20, nativeSessionId = "native")
+        val child = SessionUsage("codex:child", "codex", "child", tokens = 10, parentSessionId = "root")
+        val unrelated = SessionUsage("opencode:root", "opencode", "root", tokens = 70, nativeSessionId = "native")
+        val groups = groupSessions(listOf(root, child, continuation, root, unrelated))
+        assertEquals(listOf(70L, 130L), groups.mapNotNull { it.tokens }.sorted())
+        assertEquals(4, groups.sumOf { it.members.size })
+    }
+
+    @Test
+    fun nativeAndEstimatedSessionStatesRemainDistinct() {
+        val now = Instant.parse("2026-11-23T12:00:00Z")
+        val row = SessionUsage("codex:s1", "codex", "s1", lastUsedAt = now.minusSeconds(40).toString())
+        assertEquals(SessionState.ESTIMATED, row.sessionState(now))
+        assertEquals(SessionState.WAITING, row.copy(activity = "waiting", activityAt = now.toString()).sessionState(now))
+        assertEquals(SessionState.COMPLETE, row.copy(turnEnded = true).sessionState(now))
+        assertEquals(SessionState.UNKNOWN, row.copy(lastUsedAt = now.plusSeconds(360).toString()).sessionState(now))
     }
 }

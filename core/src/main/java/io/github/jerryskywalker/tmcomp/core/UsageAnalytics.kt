@@ -9,7 +9,7 @@ data class SessionUsage(
     val key: String,
     val tool: String,
     val sessionId: String,
-    val title: String? = null,
+    @kotlinx.serialization.Transient val title: String? = null,
     val project: String? = null,
     val tokens: Long? = null,
     val costUsd: Double? = null,
@@ -78,6 +78,7 @@ data class UsageAnalytics(
     val deviceSessions: Map<String, Map<String, SessionWindow>> = emptyMap(),
     val projects: Map<String, ProjectWindow> = emptyMap(),
     val deviceProjects: Map<String, Map<String, ProjectWindow>> = emptyMap(),
+    val deviceDaily: Map<String, List<TrendDay>> = emptyMap(),
 )
 
 data class ActivityCounts(val active: Int, val currentStreak: Int, val longestStreak: Int, val known: Int)
@@ -131,3 +132,50 @@ fun SessionUsage.sessionState(now: Instant): SessionState {
         else -> SessionState.ESTIMATED
     }
 }
+
+data class SessionGroup(val members: List<SessionUsage>) {
+    val first get() = members.first()
+    val tokens: Long?
+        get() = members.mapNotNull { it.tokens }.takeIf { it.isNotEmpty() && it.size == members.size }
+            ?.fold(0L) { sum, value -> if (Long.MAX_VALUE - sum < value) Long.MAX_VALUE else sum + value }
+    val costUsd: Double?
+        get() = members.mapNotNull { it.costUsd }.takeIf { it.isNotEmpty() && it.size == members.size }
+            ?.sum()?.takeIf { it.isFinite() }
+}
+
+fun groupSessions(rows: List<SessionUsage>): List<SessionGroup> {
+    val unique = rows.distinctBy { it.key }
+    val parents = IntArray(unique.size) { it }
+    fun root(index: Int): Int {
+        var here = index
+        while (parents[here] != here) {
+            parents[here] = parents[parents[here]]
+            here = parents[here]
+        }
+        return here
+    }
+
+    val accounting = unique.withIndex().associate { it.value.key to it.index }
+    val byNative = mutableMapOf<Pair<String, String>, Int>()
+    val byThread = mutableMapOf<String, Int>()
+    unique.forEachIndexed { index, row ->
+        val continuation = row.nativeSessionId?.let { byNative.putIfAbsent(row.tool to it, index) }
+        val thread = row.threadId?.let { byThread.putIfAbsent(it, index) }
+        val parent = row.parentSessionId?.let { accounting[(row.parentClient ?: row.tool) + ":" + it] }
+        listOfNotNull(continuation, thread, parent).forEach { target -> parents[root(index)] = root(target) }
+    }
+    return unique.withIndex().groupBy({ root(it.index) }, { it.value }).values.map { members ->
+        SessionGroup(members.sortedWith(compareBy<SessionUsage> { it.parentSessionId != null }
+            .thenByDescending { it.lastUsedAt.orEmpty() }))
+    }.sortedByDescending { group -> group.members.maxOf { it.lastUsedAt.orEmpty() } }
+}
+
+@Serializable
+data class ToolHealth(
+    val id: String,
+    val status: String? = null,
+    val collection: String? = null,
+    val source: String? = null,
+    val lastSuccessAt: String? = null,
+    val diagnostics: List<String> = emptyList(),
+)
