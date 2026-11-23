@@ -50,25 +50,29 @@ class DeviceStorage(context: Context) {
 
     fun hubChanges() = changes(HUB_CREDENTIAL).map { credentials() }.flowOn(Dispatchers.IO)
 
-    fun credentials(): HubConnection? = synchronized(lock) {
-        val blob = preferences.getString(HUB_CREDENTIAL, null) ?: return null
+    fun credentials(): HubConnection? = protectedValue(HUB_CREDENTIAL, HubConnection.serializer())
+
+    fun saveCredentials(value: HubConnection?) = saveProtected(HUB_CREDENTIAL, value, HubConnection.serializer())
+
+    fun <T> protectedValue(name: String, serializer: kotlinx.serialization.KSerializer<T>): T? = synchronized(lock) {
+        val blob = preferences.getString(name, null) ?: return null
         runCatching {
             val packed = Base64.decode(blob, Base64.NO_WRAP)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, 12)))
-            wireJson.decodeFromString<HubConnection>(cipher.doFinal(packed.copyOfRange(12, packed.size)).decodeToString())
+            wireJson.decodeFromString(serializer, cipher.doFinal(packed.copyOfRange(12, packed.size)).decodeToString())
         }.getOrNull()
     }
 
-    fun saveCredentials(value: HubConnection?) = synchronized(lock) {
+    fun <T> saveProtected(name: String, value: T?, serializer: kotlinx.serialization.KSerializer<T>) = synchronized(lock) {
         val editor = preferences.edit()
         if (value == null) {
-            check(editor.remove(HUB_CREDENTIAL).commit()) { "无法清除 Hub 配置" }
+            check(editor.remove(name).commit()) { "无法清除 Hub 配置" }
         } else {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
-            val ciphertext = cipher.doFinal(wireJson.encodeToString(value).encodeToByteArray())
-            check(editor.putString(HUB_CREDENTIAL, Base64.encodeToString(cipher.iv + ciphertext, Base64.NO_WRAP)).commit()) {
+            val ciphertext = cipher.doFinal(wireJson.encodeToString(serializer, value).encodeToByteArray())
+            check(editor.putString(name, Base64.encodeToString(cipher.iv + ciphertext, Base64.NO_WRAP)).commit()) {
                 "无法保存 Hub 配置"
             }
         }

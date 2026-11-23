@@ -22,14 +22,17 @@ import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.title
 
 @Composable
-internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean, onScan: () -> Unit) {
+internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean, onScan: () -> Unit, onPhoneLan: () -> Unit) {
     SettingsHeading("添加手表")
     SettingsGroup {
         SettingRow("扫描手表配对码", icon = R.drawable.settings_watch,
-            summary = "在同一 Wi‑Fi 下，将手机的 Hub 配置导入手表以独立使用。", enabled = !busy, onClick = onScan)
+            summary = "将手机的 Hub 配置导入手表，用于独立直连。", enabled = !busy, onClick = onScan)
+        SettingsDivider()
+        SettingRow("配对局域网手机同步", icon = R.drawable.settings_watch,
+            summary = "同一 Wi‑Fi 下从手机 App 同步用量。", enabled = !busy, onClick = onPhoneLan)
     }
     if (dataLayerUnavailable) {
-        Text("手表系统同步暂不可用。扫码仍可导入直连配置。", style = MaterialTheme.typography.bodySmall,
+        Text("Wear OS 系统同步暂不可用。可使用局域网手机同步。", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

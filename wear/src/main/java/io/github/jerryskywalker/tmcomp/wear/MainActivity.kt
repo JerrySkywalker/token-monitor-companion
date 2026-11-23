@@ -51,7 +51,7 @@ private fun WatchScreen() {
     var error by remember { mutableStateOf<String?>(null) }
     var connection by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(WatchSettingsPage.HOME) }
-    var importing by remember { mutableStateOf<Boolean?>(null) }
+    var importing by remember { mutableStateOf<WatchImportPurpose?>(null) }
     var hub by remember { mutableStateOf<HubConnection?>(null) }
     var phoneConnected by remember { mutableStateOf<Boolean?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -96,7 +96,17 @@ private fun WatchScreen() {
             Hub(credentials).refreshWhileVisible(300_000) { sync.tick() }
         }
     }
-    val showPhoneStatus = usePhoneTransport && (config?.mode == Mode.PHONE || connection)
+    val lanLinked = view.localOnly && sync.hasLanLink()
+    val phoneLan = lanLinked && config?.mode == Mode.PHONE && !config.paused
+    LaunchedEffect(lifecycle, phoneLan) {
+        if (phoneLan) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                sync.tick()
+                delay(10_000)
+            }
+        }
+    }
+    val showPhoneStatus = (usePhoneTransport || lanLinked) && (config?.mode == Mode.PHONE || connection)
     LaunchedEffect(lifecycle, showPhoneStatus) {
         if (!showPhoneStatus) {
             phoneConnected = null
@@ -121,6 +131,7 @@ private fun WatchScreen() {
         val status = when {
             busy -> "更新中"
             config?.paused == true -> "已暂停"
+            config?.mode == Mode.PHONE && report?.state == WatchStatus.OFFLINE -> "手机离线 · 使用缓存"
             report?.state == WatchStatus.OFFLINE || error != null -> "更新失败"
             config?.mode == Mode.DIRECT -> "独立直连"
             phoneConnected == false -> "等待手机连接"
@@ -143,7 +154,7 @@ private fun WatchScreen() {
             }
             when (settingsPage) {
                 WatchSettingsPage.HOME -> {
-                    item { Text(watchConnectionLabel(config, phoneConnected), style = MaterialTheme.typography.caption1) }
+                    item { Text(watchConnectionLabel(config, phoneConnected, lanLinked), style = MaterialTheme.typography.caption1) }
                     item { WatchMenuItem("连接与同步") { settingsPage = WatchSettingsPage.CONNECTION } }
                     if (config != null) {
                         item { WatchMenuItem("显示设置") { settingsPage = WatchSettingsPage.DISPLAY } }
@@ -152,11 +163,12 @@ private fun WatchScreen() {
                     if (snapshot != null) item { WatchMenuItem("返回看板", onClick = ::backFromSettings) }
                 }
                 WatchSettingsPage.CONNECTION -> {
-                    item { Text(watchConnectionLabel(config, phoneConnected), color = MaterialTheme.colors.primary) }
+                    item { Text(watchConnectionLabel(config, phoneConnected, lanLinked), color = MaterialTheme.colors.primary) }
                     val status = when {
                         busy -> "更新中"
                         config?.paused == true -> "已暂停"
                         report?.state == WatchStatus.NEEDS_PAIRING -> "等待 Hub 设置"
+                        config?.mode == Mode.PHONE && (error != null || report?.state == WatchStatus.OFFLINE) -> "手机暂不可达"
                         error != null || report?.state == WatchStatus.OFFLINE -> "Hub 暂不可达"
                         snapshot == null -> "等待用量快照"
                         snapshot.stale || locallyStale(snapshot.upstreamAt, snapshot.freshnessMs) -> "正在显示缓存"
@@ -169,8 +181,23 @@ private fun WatchScreen() {
                         Text("$source ${localFetchClock(snapshot.retrievedAt)}", style = MaterialTheme.typography.caption1)
                     }
                     if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.tick(true) } } }
-                    item { WatchMenuItem("从手机导入 Hub", !busy) { importing = false } }
-                    if (config == null || config.mode == Mode.DIRECT) item {
+                    if (lanLinked || sync.link() == null) {
+                        if (config?.mode != Mode.PHONE) item {
+                            WatchMenuItem("使用手机同步", !busy) {
+                                if (lanLinked) action { sync.chooseLocalMode(Mode.PHONE) }
+                                else importing = WatchImportPurpose.PHONE
+                            }
+                        }
+                        if (config?.mode != Mode.DIRECT) item {
+                            WatchMenuItem("使用独立直连", !busy) {
+                                if (hub != null) action { sync.chooseLocalMode(Mode.DIRECT) }
+                                else importing = WatchImportPurpose.HUB
+                            }
+                        }
+                    } else item { Text("系统配对的同步模式在手机 Wear OS 中设置", style = MaterialTheme.typography.caption2) }
+                    item { WatchMenuItem("配对手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
+                    item { WatchMenuItem("从手机导入 Hub", !busy) { importing = WatchImportPurpose.HUB } }
+                    if (config == null || config.mode == Mode.DIRECT || lanLinked) item {
                         WatchMenuItem("本机配置 Hub", !busy) {
                             promptHubInput(context, "Hub 地址", sync.hubOrigin(), InputType.TYPE_TEXT_VARIATION_URI) { address ->
                                 promptHubSecret(context) { secret ->
@@ -183,7 +210,7 @@ private fun WatchScreen() {
                             }
                         }
                     }
-                    if (view.localOnly) item {
+                    if (view.localOnly && !lanLinked) item {
                         WatchMenuItem("允许手机发现", !busy) { action { sync.enablePhoneDiscovery() } }
                     }
                     report?.hubOrigin?.let { address ->
@@ -192,7 +219,7 @@ private fun WatchScreen() {
                 }
                 WatchSettingsPage.DISPLAY -> {
                     if (config != null && (view.localOnly || sync.link() == null)) item {
-                        WatchMenuItem("从手机导入显示设置", !busy) { importing = true }
+                        WatchMenuItem("从手机导入显示设置", !busy) { importing = WatchImportPurpose.DISPLAY }
                     }
                     if (snapshot != null) item { WatchMenuItem("外圈来源") { settingsPage = WatchSettingsPage.RING } }
                     if (config != null && !view.localOnly && sync.link() != null) item {
@@ -221,8 +248,8 @@ private fun WatchScreen() {
             }
         }
     }
-    importing?.let { displayOnly ->
-        WatchImportHub(sync, displayOnly, onDismiss = { importing = null }) {
+    importing?.let { purpose ->
+        WatchImportHub(sync, purpose, onDismiss = { importing = null }) {
             importing = null
             view = sync.view()
             connection = false
@@ -236,11 +263,11 @@ private enum class WatchSettingsPage(val label: String) {
     HOME("设置"), CONNECTION("连接与同步"), DISPLAY("显示设置"), RING("外圈来源"), MANAGE("管理"),
 }
 
-private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?): String = when (config?.mode) {
+private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?, lan: Boolean): String = when (config?.mode) {
     null -> "等待配置 Hub 或绑定手机"
     Mode.DIRECT -> "独立直连"
     Mode.PHONE -> when (phoneConnected) {
-        true -> "手机推送 · 已连接"
+        true -> if (lan) "手机同步 · 局域网已连接" else "手机推送 · 已连接"
         false -> "手机推送 · 等待连接"
         null -> "手机推送"
     }

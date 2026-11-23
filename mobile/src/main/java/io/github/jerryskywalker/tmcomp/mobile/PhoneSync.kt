@@ -99,6 +99,13 @@ class PhoneSync(context: Context) {
 
     suspend fun refresh() = mutex.withLock { refreshLocked() }
 
+    suspend fun refreshForPhoneSharing() = mutex.withLock {
+        val last = state().snapshot?.retrievedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        if (storage.credentials() != null && (last == null || last.isBefore(Instant.now().minusSeconds(45)))) {
+            refreshLocked()
+        }
+    }
+
     private suspend fun refreshLocked() {
         val credentials = storage.credentials()
         val previous = state()

@@ -34,6 +34,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private enum class WatchQrPurpose(val prompt: String) {
+    HUB("扫描手表「从手机导入 Hub」中的配对码"),
+    DISPLAY("扫描手表「从手机导入显示设置」中的配对码"),
+    PHONE("扫描手表「配对手机同步」中的配对码"),
+}
+
 internal val ledgerColors = lightColorScheme(
     primary = Color(0xff09634a), onPrimary = Color.White, primaryContainer = Color(0xffd7f1e6),
     onPrimaryContainer = Color(0xff102e25), background = Color(0xffeef6f7), surface = Color(0xfff9fdfd),
@@ -177,7 +183,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var confirmRemove by remember { mutableStateOf<WatchConfig?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var watchCode by remember { mutableStateOf<WatchPairingCode?>(null) }
-    var scanDisplay by rememberSaveable { mutableStateOf(false) }
+    var scanPurpose by rememberSaveable { mutableStateOf(WatchQrPurpose.HUB) }
+    val lanPairs = remember(sync) { PhoneLanPairs(sync.storage) }
+    var lanPeers by remember { mutableStateOf(lanPairs.peers()) }
+    val lanRunning by PhoneLanService.running.collectAsState()
     var importedWatchHub by remember { mutableStateOf<String?>(null) }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { contents ->
@@ -187,12 +196,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         }
     }
 
-    fun scanWatch(display: Boolean = false) {
+    fun scanWatch(purpose: WatchQrPurpose = WatchQrPurpose.HUB) {
         error = null
-        scanDisplay = display
+        scanPurpose = purpose
         val options = ScanOptions().setCaptureActivity(WatchQrActivity::class.java).setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             .setOrientationLocked(false).setBeepEnabled(false).setBarcodeImageEnabled(false)
-            .setPrompt(if (display) "扫描手表「从手机导入显示设置」中的配对码" else "扫描手表「从手机导入 Hub」中的配对码")
+            .setPrompt(purpose.prompt)
         try {
             scanner.launch(options)
         } catch (_: ActivityNotFoundException) {
@@ -485,11 +494,32 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         }, onScan = { next ->
                             sync.storage.write(WATCH_DISPLAY_PRESET_KEY, next)
                             watchPreset = next
-                            scanWatch(display = true)
+                            scanWatch(WatchQrPurpose.DISPLAY)
                         })
                     "wear", "watch" -> {
                         if (screen == "wear") {
-                            WearPairingEntry(busy, state.wearAvailable == false, onScan = { scanWatch() })
+                            WearPairingEntry(busy, state.wearAvailable == false,
+                                onScan = { scanWatch() }, onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) })
+                            if (lanPeers.isNotEmpty()) {
+                                SettingsHeading("局域网手表")
+                                SettingsGroup {
+                                    SettingRow(if (lanRunning) "停止局域网同步" else "启动局域网同步",
+                                        if (lanRunning) "运行中 · 手表与手机需连接同一 Wi‑Fi" else "启动后可在手机后台同步",
+                                        R.drawable.settings_watch, onClick = {
+                                            if (lanRunning) PhoneLanService.stop(context) else PhoneLanService.start(context)
+                                        })
+                                    lanPeers.forEach { peer ->
+                                        SettingsDivider()
+                                        SettingRow("移除 " + peer.label, "撤销此手表的局域网访问", onClick = {
+                                            act {
+                                                lanPairs.forget(peer.offer.peerId)
+                                                lanPeers = lanPairs.peers()
+                                                if (lanPeers.isEmpty()) PhoneLanService.stop(context)
+                                            }
+                                        })
+                                    }
+                                }
+                            }
                             SettingsGroup {
                                 SettingRow("独立手表显示预设", "实时预览并扫码发送", R.drawable.settings_watch,
                                     onClick = { screen = "watchPreset" })
@@ -581,8 +611,27 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         }
     }
     val hub = credentials
-    watchCode?.takeIf { scanDisplay || hub != null }?.let { code ->
-        if (scanDisplay) {
+    watchCode?.takeIf { scanPurpose == WatchQrPurpose.DISPLAY || hub != null }?.let { code ->
+        if (scanPurpose == WatchQrPurpose.PHONE) {
+            AlertDialog(onDismissRequest = { watchCode = null }, title = { Text("配对局域网手机同步？") },
+                text = { Text("手表将从手机读取用量。两端需在同一 Wi‑Fi，配对后手机会开启后台同步服务。") },
+                dismissButton = { TextButton({ watchCode = null }) { Text("取消") } },
+                confirmButton = {
+                    Button(enabled = !busy, onClick = {
+                        watchCode = null
+                        act {
+                            require(lanPairs.peers().size < 12) { "已达到手表绑定上限，请先移除不用的手表" }
+                            val offer = PhoneLanOffer.create(context, sync.storage.installationId)
+                            val reply = sendWatchTransfer(context, code, WatchTransfer(phoneLan = offer))
+                            val watchId = requireNotNull(reply.phoneLanWatchId) { reply.error ?: "手表未确认手机同步" }
+                            lanPairs.remember(watchId, reply.phoneLanLabel ?: "Wear OS", offer)
+                            lanPeers = lanPairs.peers()
+                            PhoneLanService.start(context)
+                            Toast.makeText(context, "手表已配对手机同步", Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("配对并启动同步") }
+                })
+        } else if (scanPurpose == WatchQrPurpose.DISPLAY) {
             AlertDialog(onDismissRequest = { watchCode = null }, title = { Text("发送手表显示设置？") },
                 text = { Text("将额度顺序、趋势偏好和 OLED 设置发送到这块手表。") },
                 dismissButton = { TextButton({ watchCode = null }) { Text("取消") } },

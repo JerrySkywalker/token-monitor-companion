@@ -49,8 +49,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal enum class WatchImportPurpose { HUB, DISPLAY, PHONE }
+
 @Composable
-internal fun WatchImportHub(sync: WatchSync, displayOnly: Boolean, onDismiss: () -> Unit, onComplete: () -> Unit) {
+internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDismiss: () -> Unit, onComplete: () -> Unit) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dismiss by rememberUpdatedState(onDismiss)
@@ -85,15 +87,20 @@ internal fun WatchImportHub(sync: WatchSync, displayOnly: Boolean, onDismiss: ()
             val result = listener.receiveTransfer { incoming ->
                 withContext(Dispatchers.Main) { checking = true; code = null }
                 try {
-                    if (displayOnly) {
-                        require(incoming.origin == null && incoming.secret == null) { "此配对码用于显示设置" }
-                        sync.configureLocalDisplay(requireNotNull(incoming.display) { "手机未发送显示设置" })
-                        WatchHubResult(displayApplied = true)
-                    } else {
-                        val hub = hubConnection(requireNotNull(incoming.origin) { "此配对码用于 Hub" },
-                            requireNotNull(incoming.secret) { "手机未发送 Hub Secret" }, BuildConfig.DEBUG)
-                        sync.configureLocalHub(hub, fromPhoneQr = true)
-                        WatchHubResult(origin = hub.origin)
+                    when (purpose) {
+                        WatchImportPurpose.PHONE ->
+                            sync.configurePhoneLan(requireNotNull(incoming.phoneLan) { "手机未发送同步配对" })
+                        WatchImportPurpose.DISPLAY -> {
+                            require(incoming.origin == null && incoming.secret == null) { "此配对码用于显示设置" }
+                            sync.configureLocalDisplay(requireNotNull(incoming.display) { "手机未发送显示设置" })
+                            WatchHubResult(displayApplied = true)
+                        }
+                        WatchImportPurpose.HUB -> {
+                            val hub = hubConnection(requireNotNull(incoming.origin) { "此配对码用于 Hub" },
+                                requireNotNull(incoming.secret) { "手机未发送 Hub Secret" }, BuildConfig.DEBUG)
+                            sync.configureLocalHub(hub, fromPhoneQr = true)
+                            WatchHubResult(origin = hub.origin)
+                        }
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -105,7 +112,7 @@ internal fun WatchImportHub(sync: WatchSync, displayOnly: Boolean, onDismiss: ()
                     WatchHubResult(error = "手表无法连接该 Hub，请检查手表网络与 Hub 设置")
                 }
             }
-            if (result.origin != null || result.displayApplied) complete() else error = result.error
+            if (result.origin != null || result.displayApplied || result.phoneLanWatchId != null) complete() else error = result.error
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -148,7 +155,8 @@ internal fun WatchImportHub(sync: WatchSync, displayOnly: Boolean, onDismiss: ()
                 } else {
                     val status = when {
                         !checking -> "正在生成配对码"
-                        displayOnly -> "正在应用显示设置"
+                        purpose == WatchImportPurpose.DISPLAY -> "正在应用显示设置"
+                        purpose == WatchImportPurpose.PHONE -> "正在配对手机同步"
                         else -> "正在验证 Hub"
                     }
                     Text(error ?: status,

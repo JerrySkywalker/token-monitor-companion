@@ -183,7 +183,16 @@ data class WatchPacket(
 data class WatchHubSetup(val id: String, val binding: String, val hub: HubConnection)
 
 @Serializable
-class WatchTransfer(val origin: String? = null, val secret: String? = null, val display: WatchDisplay? = null)
+class WatchTransfer(
+    val origin: String? = null,
+    val secret: String? = null,
+    val display: WatchDisplay? = null,
+    val phoneLan: PhoneLanOffer? = null,
+)
 
 @Serializable
-data class WatchHubResult(val origin: String? = null, val error: String? = null, val displayApplied: Boolean = false)
+data class WatchHubResult(
+    val origin: String? = null, val error: String? = null, val displayApplied: Boolean = false,
+    val phoneLanLabel: String? = null,
+    val phoneLanWatchId: String? = null,
+)

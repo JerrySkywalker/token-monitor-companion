@@ -59,7 +59,33 @@ class WatchSync(context: Context) {
     fun phoneUpdates() = transport.updates(FROM_PHONE).catch { }
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
-    suspend fun phoneConnected(): Boolean? = link()?.let { it.node in checked { transport.connectedNodes() }.orEmpty() }
+    fun hasLanLink() = storage.preferences.contains(LAN_LINK)
+    suspend fun phoneConnected(): Boolean? {
+        if (hasLanLink()) return view().let { it.error == null && it.snapshot != null && it.config?.mode == Mode.PHONE }
+        return link()?.let { it.node in checked { transport.connectedNodes() }.orEmpty() }
+    }
+
+    suspend fun configurePhoneLan(offer: PhoneLanOffer): WatchHubResult = mutex.withLock {
+        offer.validate()
+        storage.saveProtected(LAN_LINK, offer, PhoneLanOffer.serializer())
+        val current = view()
+        val config = (current.config ?: WatchConfig(id, label)).copy(mode = Mode.PHONE)
+        save(current.copy(config = config, localOnly = true, snapshot = null, error = null, report = null))
+        schedule(config.refreshMinutes)
+        WatchHubResult(phoneLanLabel = label, phoneLanWatchId = id)
+    }
+
+    suspend fun chooseLocalMode(mode: Mode) = mutex.withLock {
+        require(hasLanLink() || link() == null) { "此手表的同步模式由手机管理" }
+        if (mode == Mode.PHONE) require(hasLanLink()) { "请先配对手机同步" }
+        else require(storage.credentials() != null) { "请先导入手表 Hub 配置" }
+        val current = view()
+        val config = current.config ?: WatchConfig(id, label)
+        val same = config.mode == mode
+        save(current.copy(config = config.copy(mode = mode), localOnly = true,
+            snapshot = current.snapshot.takeIf { same }, report = current.report.takeIf { same }, error = null))
+        tickLocked(force = true)
+    }
     private fun save(view: WatchView) {
         val previous = view()
         if (view == previous) return
@@ -89,8 +115,23 @@ class WatchSync(context: Context) {
                 publishStatus(WatchStatus.PAUSED, force)
             }
             config.mode == Mode.PHONE -> {
-                stopDirect()
-                publishStatus(if (current.snapshot == null) WatchStatus.WAITING else WatchStatus.READY, force)
+                val offer = storage.protectedValue(LAN_LINK, PhoneLanOffer.serializer())
+                if (current.localOnly && offer != null) {
+                    schedule(config.refreshMinutes)
+                    try {
+                        val snapshot = readPhoneLan(context, offer).snapshot
+                        save(current.copy(snapshot = snapshot, error = null))
+                        publishStatus(if (snapshot == null) WatchStatus.WAITING else WatchStatus.READY, force)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        save(current.copy(error = "手机同步暂不可用"))
+                        publishStatus(WatchStatus.OFFLINE, force)
+                    }
+                } else {
+                    stopDirect()
+                    publishStatus(if (current.snapshot == null) WatchStatus.WAITING else WatchStatus.READY, force)
+                }
             }
             credentials == null -> {
                 stopDirect()
@@ -188,7 +229,7 @@ class WatchSync(context: Context) {
         val current = view()
         val bound = link() != null
         val wasPhoneMode = current.config?.mode == Mode.PHONE
-        require(!bound || !wasPhoneMode || fromPhoneQr) { "请先切换到独立直连" }
+        require(!bound || !wasPhoneMode || fromPhoneQr || current.localOnly) { "请先切换到独立直连" }
         val config = (current.config ?: WatchConfig(id, label)).copy(mode = Mode.DIRECT)
         // QR is also available if the existing Data Layer link is temporarily unavailable.
         val localOnly = current.localOnly || !bound || (fromPhoneQr && wasPhoneMode)
@@ -213,7 +254,7 @@ class WatchSync(context: Context) {
     private suspend fun saveHub(hub: HubConnection, current: WatchView, config: WatchConfig) {
         val oldHub = storage.credentials()
         val snapshot = Hub(hub).snapshot(current.snapshot.takeIf {
-            config.mode == Mode.DIRECT && oldHub?.origin == hub.origin && oldHub.secret == hub.secret
+            current.config?.mode == Mode.DIRECT && oldHub?.origin == hub.origin && oldHub.secret == hub.secret
         }, extendedTrends = true)
         storage.saveCredentials(hub)
         val direct = config.mode == Mode.DIRECT
@@ -244,6 +285,7 @@ class WatchSync(context: Context) {
         val unlinkedId = id
         storage.saveCredentials(null)
         storage.write<PhoneLink>(LINK, null)
+        storage.saveProtected(LAN_LINK, null, PhoneLanOffer.serializer())
         storage.write<WatchView>(WATCH_VIEW, null)
         storage.preferences.edit().remove("installation").remove(REPORT_SEQUENCE).commit()
         stopDirect()
@@ -301,6 +343,7 @@ class WatchSync(context: Context) {
     companion object {
         private const val PERIODIC = "watch-direct"
         private const val LINK = "hub_phone_link"
+        private const val LAN_LINK = "hub_phone_lan"
         private const val SCHEDULE = "hub_schedule"
         private const val REPORT_SEQUENCE = "hub_report_sequence"
         private val mutex = Mutex()

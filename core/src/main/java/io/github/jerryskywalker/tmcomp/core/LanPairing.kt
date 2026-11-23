@@ -66,13 +66,19 @@ class WatchPairingCode internal constructor(
 }
 
 /** The optical code authenticates a single import. Every TCP connection gets a new challenge. */
-internal class PairingCipher(key: ByteArray, private val challenge: ByteArray) {
+internal class PairingCipher(
+    key: ByteArray,
+    private val challenge: ByteArray,
+    private val protocol: String = "tmcomp/lan/v1",
+    private val maxFrame: Int = MAX_FRAME,
+) {
     private val key = SecretKeySpec(key, "AES")
 
     private fun cipher(mode: Int, nonce: ByteArray, response: Boolean) =
         Cipher.getInstance("AES/GCM/NoPadding").apply {
             init(mode, key, GCMParameterSpec(TAG_BYTES * 8, nonce))
-            updateAAD(if (response) "tmcomp/lan/v1/response".encodeToByteArray() else "tmcomp/lan/v1/request".encodeToByteArray())
+            val direction = if (response) "response" else "request"
+            updateAAD("$protocol/$direction".encodeToByteArray())
             updateAAD(challenge)
         }
 
@@ -82,7 +88,7 @@ internal class PairingCipher(key: ByteArray, private val challenge: ByteArray) {
     }
 
     fun decrypt(frame: ByteArray, response: Boolean): ByteArray {
-        require(frame.size in (NONCE_BYTES + TAG_BYTES)..MAX_FRAME)
+        require(frame.size in (NONCE_BYTES + TAG_BYTES)..maxFrame)
         val nonce = frame.copyOf(NONCE_BYTES)
         return cipher(Cipher.DECRYPT_MODE, nonce, response).doFinal(frame, NONCE_BYTES, frame.size - NONCE_BYTES)
     }
@@ -188,7 +194,7 @@ suspend fun sendWatchHub(context: Context, code: WatchPairingCode, hub: HubConne
 suspend fun sendWatchDisplay(context: Context, code: WatchPairingCode, display: WatchDisplay): WatchHubResult =
     sendWatchTransfer(context, code, WatchTransfer(display = display))
 
-private suspend fun sendWatchTransfer(context: Context, code: WatchPairingCode, request: WatchTransfer): WatchHubResult =
+suspend fun sendWatchTransfer(context: Context, code: WatchPairingCode, request: WatchTransfer): WatchHubResult =
     withContext(Dispatchers.IO) {
         val (network) = wifiNetwork(context)
         try {
@@ -217,7 +223,7 @@ internal fun exchangeWatchTransfer(socket: Socket, code: WatchPairingCode, reque
 }
 
 @Suppress("DEPRECATION") // A cellular or VPN default can coexist with a reachable local Wi-Fi network.
-private fun wifiNetwork(context: Context): Pair<Network, ConnectivityManager> {
+internal fun wifiNetwork(context: Context): Pair<Network, ConnectivityManager> {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val network = manager.allNetworks.firstOrNull {
         manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true

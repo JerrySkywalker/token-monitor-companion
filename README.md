@@ -55,6 +55,12 @@ On the phone, open **Settings → Overview → Overview layout** (设置 → 总
 | **Phone push** (手机推送) | The phone fetches the Hub snapshot and sends usage over the Wear OS Data Layer. |
 | **Direct** (独立直连) | The watch fetches the HTTPS Hub API using its own connection. |
 
+### Sync usage from the phone over Wi-Fi
+
+On the watch, open **Settings → Connection and sync → Pair phone sync** (配对手机同步). On the phone, open **Settings → Wear OS → Pair local phone sync** (配对局域网手机同步), scan the watch code, then choose **Pair and start sync**. Both devices need to share a Wi-Fi network. The phone keeps a foreground sync service that can be stopped from its Wear OS settings. This pairing transfers a separate key for the watch, while the Hub credential stays on the phone.
+
+After importing Hub credentials once, use the watch connection settings to switch between phone sync and direct mode. For an existing system Data Layer pairing, choose the mode on the phone.
+
 ### Scan the QR code for direct mode
 
 1. Connect the phone and watch to the same Wi-Fi network and make sure they can reach each other.
