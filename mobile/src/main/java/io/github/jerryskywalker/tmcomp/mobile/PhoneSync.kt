@@ -87,7 +87,7 @@ class PhoneSync(context: Context) {
         val old = storage.credentials()
         val sameHub = old?.origin == credentials.origin && old.secret == credentials.secret
         val hub = Hub(credentials)
-        val snapshot = hub.snapshot(previous.snapshot.takeIf { sameHub }, extendedTrends = true)
+        val snapshot = hub.snapshot(previous.snapshot.takeIf { sameHub }, extendedTrends = true, includeAnalytics = true)
         val quotaScope = previous.quotaScope.takeIf { sameHub } ?: UUID.randomUUID().toString()
         val subscriptions = fetchSubscriptions(hub, snapshot, previous.subscriptions.takeIf { sameHub })
         recordQuotas(quotaScope, snapshot)
@@ -110,7 +110,7 @@ class PhoneSync(context: Context) {
         val credentials = storage.credentials()
         val previous = state()
         val hub = credentials?.let(::Hub)
-        val usage = hub?.let { attempt { it.snapshot(previous.snapshot, extendedTrends = true) } }
+        val usage = hub?.let { attempt { it.snapshot(previous.snapshot, extendedTrends = true, includeAnalytics = true) } }
         if (usage != null) {
             val snapshot = usage.getOrNull()
             if (snapshot != null) {

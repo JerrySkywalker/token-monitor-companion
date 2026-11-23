@@ -115,6 +115,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     }
     var range by rememberSaveable { mutableStateOf(pinnedRanges.first().name) }
     var activityRange by rememberSaveable { mutableStateOf<Range?>(null) }
+    var activityPanel by rememberSaveable { mutableStateOf(ActivityPanel.TREND) }
     var collector by rememberSaveable { mutableStateOf<String?>(null) }
     var layout by remember { mutableStateOf(cards(context)) }
     var quotaOrders by remember { mutableStateOf(sync.storage.read<Map<String, List<String>>>(QUOTA_ORDER_KEY).orEmpty()) }
@@ -152,7 +153,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         toolId = id
         when (card) {
             OverviewCard.SUMMARY, OverviewCard.COMPOSITION -> { tab = 0; screen = "composition" }
-            OverviewCard.TREND -> { tab = 2; screen = ""; activityRange = null }
+            OverviewCard.TREND -> { tab = 2; screen = ""; activityRange = null; activityPanel = ActivityPanel.TREND }
+            OverviewCard.CONTRIBUTIONS -> { tab = 2; screen = ""; activityPanel = ActivityPanel.CALENDAR }
             OverviewCard.TOOLS -> { tab = 0; screen = if (id == null) "tools" else "tool" }
             OverviewCard.QUOTAS, OverviewCard.WALLETS -> {
                 tab = 1; screen = ""; limitKind = if (card == OverviewCard.WALLETS) "balance" else "quota"
@@ -322,7 +324,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         Text("编辑总览")
                     }
                 }
-                activityRoot -> ActivityDevicePicker(snapshot, activityScope.device) { collector = it }
+                activityRoot && activityPanel != ActivityPanel.CALENDAR ->
+                    ActivityDevicePicker(snapshot, activityScope.device) { collector = it }
                 credentials != null && screen.isEmpty() && tab == 1 && limitKind != "subscriptions" -> {
                     val canSort = remember(snapshot, limitKind) { snapshot.quotaOrder(limitKind, emptyList()).size > 1 }
                     TextButton({ screen = "quotaOrder" }, enabled = canSort) { Text("调整顺序") }
@@ -569,7 +572,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         1 -> QuotaScreen(snapshot, stale, limitKind, quotaLayout, quotaOrders[limitKind].orEmpty(),
                             state.subscriptions,
                             onAccount = { id -> quotaAccountId = id; screen = "quotaDetail" }) { limitKind = it }
-                        2 -> ActivityScreen(snapshot, activityScope, pinnedRanges, trendStyle,
+                        2 -> {
+                            ActivityPanels(activityPanel) { activityPanel = it }
+                            when (activityPanel) {
+                                ActivityPanel.CALENDAR -> ContributionScreen(snapshot)
+                                ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device)
+                                ActivityPanel.TREND -> ActivityScreen(snapshot, activityScope, pinnedRanges, trendStyle,
                             trendIntervals.forRange(activityScope.range), candleColors,
                             onScope = { next ->
                                 activityRange = next.range.takeIf { it.rollingHours > 0 }
@@ -583,6 +591,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                 sync.storage.write(TREND_INTERVAL_KEY, trendIntervals)
                                 refreshWidgets()
                             }, onTool = { toolId = it; screen = "activityTool" })
+                            }
+                        }
                         3 -> DevicesTab(snapshot, collectorDisplay, onDevice = { device ->
                             collector = device
                             tab = 0

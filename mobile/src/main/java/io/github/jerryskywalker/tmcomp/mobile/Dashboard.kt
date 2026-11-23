@@ -21,7 +21,7 @@ import kotlinx.serialization.Serializable
 
 enum class OverviewCard(val title: String) {
     SUMMARY("用量与成本"), TREND("Tokens 趋势"), COMPOSITION("Token 组成"),
-    TOOLS("我的工具"), QUOTAS("关注额度"), WALLETS("钱包余额"),
+    TOOLS("我的工具"), QUOTAS("关注额度"), WALLETS("钱包余额"), CONTRIBUTIONS("贡献日历"),
 }
 
 @Serializable
@@ -47,7 +47,7 @@ internal fun cards(context: Context): List<OverviewCard> {
 
 internal fun migrateOverviewCards(saved: List<CardOption>): List<OverviewCard> {
     val known = OverviewCard.entries.associateBy { it.name }
-    return (saved + OverviewCard.entries.map { CardOption(it.name) }).distinctBy { it.id }
+    return (saved + OverviewCard.entries.map { CardOption(it.name, it != OverviewCard.CONTRIBUTIONS) }).distinctBy { it.id }
         .filter { it.visible }.mapNotNull { known[it.id] }
 }
 
@@ -123,6 +123,10 @@ internal fun cardLines(card: OverviewCard, snapshot: Snapshot, scope: DashboardS
     favoriteDisplay: FavoriteQuotaDisplay = FavoriteQuotaDisplay()): List<Pair<String, String>> {
     val period = snapshot.period(scope)
     return when (card) {
+        OverviewCard.CONTRIBUTIONS -> {
+            val counts = calendarCounts(snapshot.calendarRows().values.toList(), java.time.LocalDate.now())
+            listOf("活跃天数" to counts.active.toString())
+        }
         OverviewCard.SUMMARY -> listOf("Tokens" to displayNumber(period?.tokens), "预估成本" to money(period?.costUsd))
         OverviewCard.TREND -> snapshot.trend(scope, interval = interval).points.filter { it.tokens != null }.takeLast(3)
             .map { it.label.takeLast(5) to displayNumber(it.tokens) }
@@ -211,6 +215,7 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
                 }
             }
             when (card) {
+                OverviewCard.CONTRIBUTIONS -> ContributionPreview(snapshot)
                 OverviewCard.SUMMARY -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         for ((label, value) in lines) Column(Modifier.weight(1f)) {

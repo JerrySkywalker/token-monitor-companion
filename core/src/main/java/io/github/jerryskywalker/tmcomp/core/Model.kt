@@ -25,7 +25,10 @@ data class UsageEntry(val key: String, val label: String, val tokens: Long, val 
 
 @Serializable
 data class TrendDay(val date: String, val tokens: Long? = null, val costUsd: Double? = null,
-    val tools: List<UsageEntry> = emptyList())
+    val tools: List<UsageEntry> = emptyList(),
+    val models: List<UsageEntry> = emptyList(),
+    val activeTimeMs: Long? = null,
+)
 
 @Serializable
 data class TrendCounter(val tokens: Long? = null, val costUsd: Double? = null, val tools: List<UsageEntry> = emptyList())
@@ -94,13 +97,15 @@ data class Snapshot(
     val trendSamples: List<TrendSample> = emptyList(),
     val historyCheckedAt: String? = null,
     val subscriptionsUpdatedAt: String? = null,
+    val analytics: UsageAnalytics? = null,
 ) {
     fun forWatch(pin: String?, keepTrends: Boolean = false): Snapshot {
         val sorted = readings.sortedWith(compareBy({ it.stale }, { it.remainingPercent ?: 101.0 }))
         fun summary(period: Period) = period.copy(tools = period.tools.take(12), models = period.models.take(8), toolModels = emptyMap())
         return copy(
             today = summary(today), month = summary(month), week = null, allTime = null,
-            history = (if (keepTrends) history else history.takeLast(30)).map { it.copy(tools = emptyList()) },
+            history = (if (keepTrends) history else history.takeLast(30)).map { it.copy(tools = emptyList(), models = emptyList()) },
+            analytics = null,
             toolSources = emptyList(),
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
             historyCheckedAt = historyCheckedAt.takeIf { keepTrends },

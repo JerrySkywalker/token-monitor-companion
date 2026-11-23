@@ -267,7 +267,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageTitle("选择桌面卡片")
-                    OverviewCard.entries.forEach { card ->
+                    OverviewCard.entries.filter { it != OverviewCard.CONTRIBUTIONS }.forEach { card ->
                         FilterChip(selection.card == card, { selection = selection.copy(card = card) },
                             { Text(card.title) }, enabled = !busy)
                     }

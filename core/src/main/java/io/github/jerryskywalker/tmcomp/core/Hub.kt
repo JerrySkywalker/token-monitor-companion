@@ -50,13 +50,14 @@ class Hub(private val connection: HubConnection) {
         }
     }
 
-    suspend fun snapshot(previous: Snapshot? = null, extendedTrends: Boolean = false): Snapshot = withContext(Dispatchers.IO) {
+    suspend fun snapshot(previous: Snapshot? = null, extendedTrends: Boolean = false,
+        includeAnalytics: Boolean = false): Snapshot = withContext(Dispatchers.IO) {
         val stats = request("/api/stats", 12_000, 16 * 1024 * 1024).useJson<HubStats>()
         val now = Instant.now()
         val days = if (extendedTrends) 366 else 30
         val due = previous?.historyCheckedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
             ?.isAfter(now.minusSeconds(15 * 60)) != true
-        val fetchHistory = stats.historyPreview?.daily.orEmpty().size < days && (due || !extendedTrends)
+        val fetchHistory = (includeAnalytics || stats.historyPreview?.daily.orEmpty().size < days) && (due || !extendedTrends)
         val history = if (fetchHistory) {
             try {
                 request("/api/history", 4_000, 16 * 1024 * 1024).useJson<HubHistory>()
@@ -66,7 +67,7 @@ class Hub(private val connection: HubConnection) {
                 null
             }
         } else null
-        val next = projectHub(stats, history, now, previous?.history.orEmpty(), days)
+        val next = projectHub(stats, history, now, previous?.history.orEmpty(), days, previous?.analytics, includeAnalytics)
         if (extendedTrends) next.copy(
             trendSamples = captureTrend(next, previous?.trendSamples.orEmpty(), now),
             historyCheckedAt = if (fetchHistory) now.toString() else previous?.historyCheckedAt,
