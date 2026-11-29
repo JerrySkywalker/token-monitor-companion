@@ -10,7 +10,9 @@ class ProtocolTest {
     @Test fun validatesHubOrigin() {
         assertEquals("https://companion.example:8443", origin(" https://Companion.Example:8443/ ", false))
         assertEquals("http://10.0.2.2:8787", origin("http://10.0.2.2:8787", true))
-        listOf("http://10.0.2.2:8787", "https://user@companion.example", "https://companion.example/api",
+        assertEquals("https://companion.example/Accounts/monitor", origin("https://companion.example/Accounts/monitor/", false))
+        listOf("http://10.0.2.2:8787", "https://user@companion.example", "https://companion.example/a/../b",
+            "https://companion.example/a/%2F", "https://companion.example/a//b",
             "https://companion.example#test", "https://companion.example?foo=bar").forEach {
             assertThrows(IllegalArgumentException::class.java) { origin(it, false) }
         }

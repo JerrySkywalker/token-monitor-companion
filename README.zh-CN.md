@@ -42,6 +42,16 @@ Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android
 
 总览和活动页共用日历时间筛选。日内曲线根据成功取数之间的观测增量绘制，较长范围使用 Hub 日历史。显示间隔调整图表分桶，取数频率沿用现有同步方式。额度历史从手机首次成功观测起累积，没有可比较观测的日期留空。会话范围沿用 Hub 的今日和本月摘要。允许同步的会话标题仅在手机内存中显示，手表显示近七天的用量和活跃概况。
 
+## Relay 兼容性
+
+在「设置 → Token Monitor Hub → Hub 详情」查看部署类型、已发布明细的设备数、共享设置及扩展。手机支持官方 Node 和 Cloudflare Worker，并可加密保存多个连接。使用开启了公开统计的 Worker 时，可在连接页选择「Worker 公开统计」。
+
+「活动 → 会话」支持按周期、设备和工具查看。采集端发布日级分页时，应用可以补拉快照中省略的会话；项目页也可以补齐全历史项目。覆盖情况和图表缺口以实际上报为准。AoXIUy 的在线对话需相应 Node Hub 与在线采集端共同开启，支持 Codex 和 Antigravity。报告、账号池和待审批可在「共享设置与扩展」中按权限读取。
+
+手机的 Wear OS 设置也可从图片识别有效配对码。配置通过同一 Wi‑Fi 加密发送，手表读取并验证 Hub 后才返回成功。
+
+[Relay 接口覆盖和模拟器验收环境](docs/RELAY.md)
+
 ## 快速开始
 
 1. Android 11 或以上的手机安装 `token-monitor-companion-android-v*.apk`。Wear OS 手表下载 `token-monitor-companion-wear-os-v*.apk`，可通过无线调试安装。下载后用 `SHA256SUMS.txt` 核对文件。[GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS 无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)

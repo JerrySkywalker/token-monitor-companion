@@ -22,11 +22,14 @@ import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.title
 
 @Composable
-internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean, onScan: () -> Unit, onPhoneLan: () -> Unit) {
+internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean,
+    onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit) {
     SettingsHeading("添加手表")
     SettingsGroup {
         SettingRow("扫描手表配对码", icon = R.drawable.settings_watch,
             summary = "将手机的 Hub 配置导入手表，用于独立直连。", enabled = !busy, onClick = onScan)
+        SettingsDivider()
+        SettingRow("从图片识别配对码", "使用仍在有效期内的手表二维码", enabled = !busy, onClick = onImage)
         SettingsDivider()
         SettingRow("配对局域网手机同步", icon = R.drawable.settings_watch,
             summary = "同一 Wi‑Fi 下从手机 App 同步用量。", enabled = !busy, onClick = onPhoneLan)

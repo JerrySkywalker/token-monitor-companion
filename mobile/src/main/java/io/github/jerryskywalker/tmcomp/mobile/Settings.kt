@@ -281,20 +281,31 @@ internal fun ServerSettings(
 }
 
 @Composable
-internal fun HubForm(startAddress: String, busy: Boolean, submit: String, onSubmit: (String, String) -> Unit) {
+internal fun HubForm(startAddress: String, busy: Boolean, submit: String, onSubmit: (String, String) -> Unit) =
+    RelayHubForm(startAddress, false, false, busy, submit) { address, secret, _ -> onSubmit(address, secret) }
+
+@Composable
+internal fun PhoneHubForm(startAddress: String, public: Boolean, busy: Boolean, submit: String,
+    onSubmit: (String, String, Boolean) -> Unit) = RelayHubForm(startAddress, public, true, busy, submit, onSubmit)
+
+@Composable
+private fun RelayHubForm(startAddress: String, startPublic: Boolean, allowPublic: Boolean, busy: Boolean,
+    submit: String, onSubmit: (String, String, Boolean) -> Unit) {
     var address by remember(startAddress) { mutableStateOf(startAddress) }
     var secret by remember(startAddress) { mutableStateOf("") }
+    var public by remember(startAddress, startPublic) { mutableStateOf(startPublic) }
+    if (allowPublic) FilterChip(public, { public = !public; secret = "" }, { Text("Worker 公开统计") }, enabled = !busy)
     OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(),
         label = { Text("Hub 地址") }, singleLine = true, enabled = !busy,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-    OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(),
+    if (!public) OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(),
         label = { Text("Hub Secret") }, singleLine = true, enabled = !busy,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
     Button(onClick = {
-        onSubmit(address, secret)
+        onSubmit(address, secret, public)
         secret = ""
-    }, enabled = !busy && address.isNotBlank() && secret.isNotBlank()) { Text(submit) }
+    }, enabled = !busy && address.isNotBlank() && (public || secret.isNotBlank())) { Text(submit) }
 }
 
 @Composable

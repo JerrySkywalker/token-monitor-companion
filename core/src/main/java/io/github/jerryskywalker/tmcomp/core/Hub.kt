@@ -4,9 +4,11 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 import java.time.Instant
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 
 class HubException(val status: Int) : IOException(
@@ -23,30 +25,57 @@ fun origin(input: String, allowInsecure: Boolean): String {
     val scheme = uri?.scheme?.lowercase()
     val local = uri?.host in setOf("10.0.2.2", "127.0.0.1", "localhost", "10.0.2.16")
     require(scheme == "https" || (allowInsecure && scheme == "http" && local)) { "请输入 Hub 的 HTTPS 地址" }
-    require(uri != null && uri.host != null && uri.rawUserInfo == null && uri.rawPath.isNullOrEmpty() &&
+    require(uri.host != null && uri.rawUserInfo == null && validHubPrefix(uri.rawPath.orEmpty()) &&
         uri.rawQuery == null && uri.rawFragment == null && (uri.port == -1 || uri.port in 1..65535)) {
-        "Hub 地址只能包含主机和端口"
+        "Hub 地址可包含主机、端口及反向代理路径"
     }
-    return scheme + "://" + uri.rawAuthority.lowercase()
+    return scheme + "://" + uri.rawAuthority.lowercase() + uri.rawPath.orEmpty()
 }
+
+private fun validHubPrefix(path: String): Boolean = path.length <= 256 &&
+    path.split('/').drop(1).all { it.matches(Regex("[A-Za-z0-9._~-]+")) && it !in setOf(".", "..") }
 
 @Serializable
-class HubConnection(val origin: String, val secret: String) {
-    override fun toString() = "HubConnection(origin=$origin)"
+class HubConnection(val origin: String, val secret: String, val publicStats: Boolean = false, val profileId: String? = null) {
+    override fun toString() = "HubConnection"
 }
 
-fun hubConnection(address: String, secret: String, allowInsecure: Boolean): HubConnection {
+fun hubConnection(address: String, secret: String, allowInsecure: Boolean, publicStats: Boolean = false): HubConnection {
     val clean = secret.trim()
+    if (publicStats) return HubConnection(origin(address, allowInsecure), "", publicStats = true)
     require(clean.isNotEmpty() && clean.length <= 2048 && clean.all { it.code in 33..126 }) { "请输入有效的 Hub Secret" }
     return HubConnection(origin(address, allowInsecure), clean)
 }
 
 class Hub(private val connection: HubConnection) {
     suspend fun refreshWhileVisible(fallbackMillis: Long, refresh: suspend () -> Unit) =
-        connection.refreshWhileVisible(fallbackMillis, refresh)
+        connection.refreshWhileVisible(fallbackMillis, null, refresh)
+
+    suspend fun refreshWhileVisible(fallbackMillis: Long, onStats: suspend (String) -> Unit, refresh: suspend () -> Unit) =
+        connection.refreshWhileVisible(fallbackMillis, onStats, refresh)
+
+    internal suspend fun <T> readRelay(path: String, timeout: Int, maxBytes: Int, decode: (String) -> T): T =
+        withContext(Dispatchers.IO) {
+            suspendCancellableCoroutine { continuation ->
+                val result = runCatching {
+                    decode(request(path, timeout, maxBytes, onConnect = { http ->
+                        continuation.invokeOnCancellation {
+                            Dispatchers.IO.dispatch(EmptyCoroutineContext) { http.disconnect() }
+                        }
+                        if (!continuation.isActive) throw CancellationException()
+                    }))
+                }
+                continuation.resumeWith(result)
+            }
+        }
 
     suspend fun deviceHistory(key: String): List<TrendDay>? = withContext(Dispatchers.IO) {
         request("/api/devices", 8_000, 16 * 1024 * 1024).useJson<HubDevices>().historyFor(key)
+    }
+
+    internal suspend fun deviceHistories(keys: List<String>): Map<String, List<TrendDay>> = withContext(Dispatchers.IO) {
+        val source = request("/api/devices", 8_000, 16 * 1024 * 1024).useJson<HubDevices>()
+        keys.mapNotNull { key -> source.historyFor(key)?.let { key to it } }.toMap()
     }
 
     suspend fun subscriptions(): HubSubscriptions = withContext(Dispatchers.IO) {
@@ -66,12 +95,20 @@ class Hub(private val connection: HubConnection) {
 
     suspend fun snapshot(previous: Snapshot? = null, extendedTrends: Boolean = false,
         includeAnalytics: Boolean = false): Snapshot = withContext(Dispatchers.IO) {
-        val stats = request("/api/stats", 12_000, 16 * 1024 * 1024).useJson<HubStats>()
+        snapshotFrom(null, previous, extendedTrends, includeAnalytics)
+    }
+
+    suspend fun snapshotFrom(baseline: String?, previous: Snapshot?, extendedTrends: Boolean,
+        includeAnalytics: Boolean): Snapshot = withContext(Dispatchers.IO) {
+        val path = if (connection.publicStats) "/api/public/stats" else "/api/stats"
+        val stats = (baseline ?: request(path, 12_000, 16 * 1024 * 1024)).useJson<HubStats>()
         val now = Instant.now()
         val days = if (extendedTrends) 366 else 30
         val due = previous?.historyCheckedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
             ?.isAfter(now.minusSeconds(15 * 60)) != true
-        val fetchHistory = (includeAnalytics || stats.historyPreview?.daily.orEmpty().size < days) && (due || !extendedTrends)
+        val historyChanged = stats.historyRevision != null && stats.historyRevision != previous?.relay?.historyRevision
+        val fetchHistory = !connection.publicStats && (includeAnalytics || stats.historyPreview?.daily.orEmpty().size < days) &&
+            (historyChanged || due || !extendedTrends)
         val history = if (fetchHistory) {
             try {
                 request("/api/history", 4_000, 16 * 1024 * 1024).useJson<HubHistory>()
@@ -99,15 +136,20 @@ class Hub(private val connection: HubConnection) {
         ) else next
     }
 
-    private fun request(path: String, timeout: Int, maxBytes: Int, body: String? = null): String {
+    private fun request(path: String, timeout: Int, maxBytes: Int, body: String? = null,
+        onConnect: ((HttpURLConnection) -> Unit)? = null): String {
+        require(path.startsWith("/api/") && !path.startsWith("//"))
+        if (connection.publicStats && (path !in setOf("/api/public/stats", "/api/health") || body != null)) throw HubException(403)
         val http = URI(connection.origin + path).toURL().openConnection() as HttpURLConnection
         try {
+            onConnect?.invoke(http)
             http.requestMethod = if (body == null) "GET" else "PUT"
             http.connectTimeout = timeout
             http.readTimeout = timeout
             http.instanceFollowRedirects = false
             http.setRequestProperty("Accept", "application/json")
-            http.setRequestProperty("Authorization", "Bearer " + connection.secret)
+            if (!connection.publicStats) http.setRequestProperty("Authorization", "Bearer " + connection.secret)
+            http.useCaches = false
             if (body != null) {
                 val bytes = body.encodeToByteArray()
                 if (bytes.size > maxBytes) throw IOException("订阅写入数据过大")

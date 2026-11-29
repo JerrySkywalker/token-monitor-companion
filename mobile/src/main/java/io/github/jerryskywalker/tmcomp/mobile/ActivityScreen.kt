@@ -27,7 +27,8 @@ internal fun ActivityDevicePicker(snapshot: Snapshot?, device: String?, onDevice
 @Composable
 internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: List<Range>,
     style: TrendStyle, interval: TrendInterval, colors: CandleColors, onScope: (DashboardScope) -> Unit,
-    onStyle: (TrendStyle) -> Unit, onInterval: (TrendInterval) -> Unit, onTool: (String) -> Unit) {
+    onStyle: (TrendStyle) -> Unit, onInterval: (TrendInterval) -> Unit, onTool: (String) -> Unit,
+    hub: Hub?, onCalendar: () -> Unit) {
     var cost by rememberSaveable { mutableStateOf(false) }
     val now by produceState(Instant.now(), scope.range) {
         while (true) {
@@ -50,12 +51,26 @@ internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: 
             CompactChoice("间隔 · ${interval.label}", TrendInterval.forRange(scope.range), { it.label }, onInterval)
         }
     }
-    snapshot?.let { data ->
-        val period = remember(data, scope, now) {
-            if (scope.range.rollingHours > 0) data.hourlyUsage(scope.range, scope.device, now) else data.period(scope)
+    snapshot?.let { source ->
+        val loadRange = scope.range.takeIf { it in setOf(Range.WEEK, Range.LAST_7, Range.LAST_30, Range.MONTH) }
+        val relay = loadRange?.let { relayPeriodView(hub, source, scope.device, it.relayPeriod()) }
+        val detailed = relay?.data?.takeIf { it.completeSources == it.sourceCount && it.pagedSources > 0 }
+        val data = remember(source, detailed, scope.device) {
+            val daily = detailed?.daily.orEmpty()
+            if (daily.isEmpty()) source else if (scope.device == null) source.copy(
+                history = (source.history + daily).associateBy(TrendDay::date).values.sortedBy(TrendDay::date))
+            else {
+                val analytics = source.analytics ?: UsageAnalytics()
+                val rows = (analytics.deviceDaily[scope.device].orEmpty() + daily).associateBy(TrendDay::date).values.sortedBy(TrendDay::date)
+                source.copy(analytics = analytics.copy(deviceDaily = analytics.deviceDaily + (scope.device to rows)))
+            }
+        }
+        val period = remember(data, scope, now, detailed) {
+            if (scope.range.rollingHours > 0) data.hourlyUsage(scope.range, scope.device, now) else detailed?.total ?: data.period(scope)
         }
         val series = remember(data, scope, interval, now) { data.trend(scope, interval = interval, now = now) }
         TrendPlot(series, style, cost, candleColors = colors)
+        TextButton(onCalendar) { Text("按日查看会话与项目") }
         TrendBreakdown(data, scope)
         Text("工具分布 · Tokens", style = MaterialTheme.typography.titleMedium)
         val rows = tools(data, period).filter { it.usage != null }.sortedByDescending { it.usage?.tokens }

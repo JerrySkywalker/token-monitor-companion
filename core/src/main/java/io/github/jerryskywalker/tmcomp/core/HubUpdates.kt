@@ -16,28 +16,30 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
-internal suspend fun HubConnection.refreshWhileVisible(fallbackMillis: Long, refresh: suspend () -> Unit): Unit = coroutineScope {
-    val requests = Channel<Unit>(Channel.CONFLATED)
+internal suspend fun HubConnection.refreshWhileVisible(
+    fallbackMillis: Long, onStats: (suspend (String) -> Unit)?, refresh: suspend () -> Unit,
+): Unit = coroutineScope {
+    val requests = Channel<String?>(Channel.CONFLATED)
     launch {
         while (isActive) {
-            requests.trySend(Unit)
+            requests.trySend(null)
             delay(fallbackMillis)
         }
     }
-    launch { updates().collect { requests.trySend(Unit) } }
+    if (!publicStats) launch { updates(onStats != null).collect { requests.trySend(it) } }
     for (request in requests) {
-        refresh()
+        if (request != null && onStats != null) onStats(request) else refresh()
         delay(400)
     }
 }
 
-private fun HubConnection.updates() = channelFlow {
+private fun HubConnection.updates(versioned: Boolean) = channelFlow {
     var retry = 1_000L
     while (isActive) {
         try {
-            readUpdates {
+            readUpdates(versioned) {
                 retry = 1_000L
-                trySend(Unit)
+                trySend(it)
             }
         } catch (http: HubException) {
             // Older Hubs or proxies may serve REST without an event stream.
@@ -50,12 +52,13 @@ private fun HubConnection.updates() = channelFlow {
     }
 }.buffer(Channel.CONFLATED)
 
-private suspend fun HubConnection.readUpdates(signal: () -> Unit) = withContext(Dispatchers.IO) {
+private suspend fun HubConnection.readUpdates(versioned: Boolean, signal: (String?) -> Unit) = withContext(Dispatchers.IO) {
     val http = URI("$origin/api/stats/stream").toURL().openConnection() as HttpURLConnection
     http.instanceFollowRedirects = false
     http.connectTimeout = 10_000
     http.readTimeout = 45_000
     http.setRequestProperty("Accept", "text/event-stream")
+    if (versioned) http.setRequestProperty("x-token-monitor-stream", "4")
     http.setRequestProperty("Authorization", "Bearer $secret")
     suspendCancellableCoroutine<Unit> { stream ->
         stream.invokeOnCancellation {
@@ -67,7 +70,14 @@ private suspend fun HubConnection.readUpdates(signal: () -> Unit) = withContext(
             if (!http.contentType.orEmpty().substringBefore(';').trim().equals("text/event-stream", ignoreCase = true)) {
                 throw HubException(415)
             }
-            http.inputStream.use { readHubEvents(it, { stream.isActive }, signal) }
+            http.inputStream.use { input ->
+                if (versioned) {
+                    val baseline = RelayStream()
+                    readRelayFrames(input, { stream.isActive }) { kind, frame ->
+                        baseline.event(kind, frame)?.let(signal)
+                    }
+                } else readHubEvents(input, { stream.isActive }) { signal(null) }
+            }
             stream.resumeWith(Result.success(Unit))
         } catch (failure: Exception) {
             stream.resumeWith(Result.failure(failure))

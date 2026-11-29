@@ -46,6 +46,29 @@ internal fun QuotaDetail(account: QuotaAccount?, scope: String?, fetchedAt: Stri
         return
     }
     LedgerLine(reading.label, reading.value())
+    reading.productId?.let { LedgerLine("产品", it) }
+    reading.plan?.let { LedgerLine("套餐", it) }
+    reading.region?.let { LedgerLine("区域", it) }
+    reading.used?.let { LedgerLine("已用", listOfNotNull(displayNumber(it), reading.currency ?: reading.unit).joinToString(" ")) }
+    reading.limit?.let { LedgerLine("额度上限", listOfNotNull(displayNumber(it), reading.currency ?: reading.unit).joinToString(" ")) }
+    reading.source?.let { LedgerLine("来源", it) }
+    reading.observedAt?.let { LedgerLine("观测时间", displayClock(it)) }
+    reading.detail?.let { Text(it) }
+    reading.balance?.let { balance ->
+        fun money(amount: Double) = listOfNotNull(displayNumber(amount), reading.currency).joinToString(" ")
+        balance.cash?.let { LedgerLine("现金余额", money(it)) }
+        balance.gift?.let { LedgerLine("赠送余额", money(it)) }
+        balance.requestCount?.let { LedgerLine("请求次数", displayNumber(it)) }
+        balance.trackingSince?.let { LedgerLine("开始统计", displayClock(it)) }
+        val spendLabels = mapOf("todaySpend" to "今日支出", "weekSpend" to "本周支出", "monthSpend" to "本月支出",
+            "allTimeSpend" to "累计支出", "searchSpend" to "搜索支出", "fetchSpend" to "抓取支出")
+        balance.spending.forEach { (key, value) -> spendLabels[key]?.let { LedgerLine(it, money(value)) } }
+        if (balance.tranches.isNotEmpty()) SettingsHeading("余额批次")
+        balance.tranches.forEach { tranche ->
+            val label = tranche.expiresAt?.let { "到期 " + displayClock(it) } ?: "无到期记录"
+            LedgerLine(label, listOfNotNull(displayNumber(tranche.amount), tranche.currency ?: reading.currency).joinToString(" "))
+        }
+    }
     reading.boundaryAt?.let { LedgerLine(if (reading.boundaryKind == "expiry") "到期时间" else "重置时间", displayClock(it)) }
     if (scope == null) {
         Text("等待首次额度观测。")

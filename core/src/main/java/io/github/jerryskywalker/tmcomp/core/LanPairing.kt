@@ -189,7 +189,7 @@ class WatchPairingSession private constructor(
 }
 
 suspend fun sendWatchHub(context: Context, code: WatchPairingCode, hub: HubConnection): WatchHubResult =
-    sendWatchTransfer(context, code, WatchTransfer(hub.origin, hub.secret))
+    sendWatchTransfer(context, code, WatchTransfer(hub.origin, hub.secret, publicStats = hub.publicStats))
 
 suspend fun sendWatchDisplay(context: Context, code: WatchPairingCode, display: WatchDisplay): WatchHubResult =
     sendWatchTransfer(context, code, WatchTransfer(display = display))
@@ -207,7 +207,7 @@ suspend fun sendWatchTransfer(context: Context, code: WatchPairingCode, request:
     }
 
 internal fun exchangeWatchHub(socket: Socket, code: WatchPairingCode, hub: HubConnection): WatchHubResult =
-    exchangeWatchTransfer(socket, code, WatchTransfer(hub.origin, hub.secret))
+    exchangeWatchTransfer(socket, code, WatchTransfer(hub.origin, hub.secret, publicStats = hub.publicStats))
 
 internal fun exchangeWatchTransfer(socket: Socket, code: WatchPairingCode, request: WatchTransfer): WatchHubResult = socket.use {
     it.connect(InetSocketAddress(code.address, code.port), 5_000)

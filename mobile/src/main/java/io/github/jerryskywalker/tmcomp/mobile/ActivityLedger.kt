@@ -51,7 +51,7 @@ internal fun ContributionPreview(snapshot: Snapshot) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ContributionScreen(snapshot: Snapshot?) {
+internal fun ContributionScreen(snapshot: Snapshot?, onDay: (String) -> Unit) {
     if (snapshot == null) {
         Text("等待 Hub 历史数据")
         return
@@ -69,6 +69,7 @@ internal fun ContributionScreen(snapshot: Snapshot?) {
     var year by rememberSaveable { mutableStateOf<Int?>(null) }
     var short by rememberSaveable { mutableStateOf(false) }
     var chooseDate by rememberSaveable { mutableStateOf(false) }
+    var showMonthly by rememberSaveable { mutableStateOf(false) }
     val chosenYear = year.takeIf { fullHistory }
     val end = chosenYear?.let { if (it == today.year) today else Year.of(it).atMonth(12).atEndOfMonth() } ?: today
     val start = chosenYear?.let { Year.of(it).atDay(1) } ?: end.minusDays(if (short) 90 else 364)
@@ -103,12 +104,33 @@ internal fun ContributionScreen(snapshot: Snapshot?) {
     SettingsHeading(selectedDate.toString())
     LedgerLine("Tokens", displayNumber(row?.tokens))
     LedgerLine("预估成本", money(row?.costUsd))
+    TextButton({ onDay(selectedDate.toString()) }) { Text("查看当天会话与项目") }
+    snapshot.analytics?.historySummary?.takeIf { it.complete }?.activeDays?.let {
+        LedgerLine("累计活跃天数", displayNumber(it))
+    }
     row?.activeTimeMs?.let { LedgerLine("活跃时间", "${it / 60_000} 分钟") }
     if (row?.tokens == null && row?.costUsd == null) Text("该日缺少上报")
     row?.tools.orEmpty().take(12).forEach { LedgerLine(it.label, displayNumber(it.tokens)) }
     if (row?.models.orEmpty().isNotEmpty()) {
         SettingsHeading("模型")
         row?.models.orEmpty().take(12).forEach { LedgerLine(it.label, displayNumber(it.tokens)) }
+    }
+    val monthly = snapshot.analytics?.monthly.orEmpty()
+    if (monthly.isNotEmpty()) {
+        TextButton({ showMonthly = !showMonthly }) { Text(if (showMonthly) "收起月度汇总" else "月度汇总") }
+        if (showMonthly) {
+            SettingsHeading("按月汇总")
+            snapshot.analytics?.historySummary?.let { summary ->
+                LedgerLine("已记录 Tokens", displayNumber(summary.tokens))
+                LedgerLine("已记录成本", money(summary.cost))
+                summary.activeTimeMs?.let { LedgerLine("已记录活跃时长", "${it / 60_000} 分钟") }
+            }
+            var months by rememberSaveable { mutableIntStateOf(12) }
+            monthly.sortedByDescending { it.date }.take(months).forEach { item ->
+                LedgerLine(item.date, "${displayNumber(item.tokens)} Tokens · ${money(item.costUsd)}")
+            }
+            if (monthly.size > months) TextButton({ months += 12 }) { Text("显示更多月份") }
+        }
     }
     if (snapshot.stale) Text("当前使用缓存", style = MaterialTheme.typography.labelSmall)
     if (chooseDate) {
@@ -169,33 +191,64 @@ private fun ContributionGrid(start: LocalDate, end: LocalDate, rows: Map<String,
 }
 
 @Composable
-internal fun SessionsScreen(snapshot: Snapshot?, device: String?, liveTitles: Map<String, String>) {
-    var today by rememberSaveable { mutableStateOf(true) }
+internal fun SessionsScreen(snapshot: Snapshot?, device: String?, liveTitles: Map<String, String>, hub: Hub?,
+    initialRange: Range, day: String? = null, showTitles: Boolean = true) {
+    val chosen = day?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    var period by rememberSaveable(initialRange, day) { mutableStateOf(
+        if (chosen != null) RelayPeriod.DAY else initialRange.relayPeriod().takeUnless { it == RelayPeriod.ALL_TIME } ?: RelayPeriod.MONTH)
+    }
     var query by rememberSaveable { mutableStateOf("") }
-    var selected by rememberSaveable(device) { mutableStateOf<String?>(null) }
-    val key = if (today) "today" else "month"
-    val analytics = snapshot?.analytics
-    val window = if (device == null) analytics?.sessions?.get(key) else analytics?.deviceSessions?.get(device)?.get(key)
-    val rows = window?.rows.orEmpty()
+    var tool by rememberSaveable(period, device) { mutableStateOf<String?>(null) }
+    var order by rememberSaveable { mutableStateOf(SessionSort.RECENT) }
+    var selected by rememberSaveable(device, period) { mutableStateOf<String?>(null) }
     var grouped by rememberSaveable { mutableStateOf(true) }
+    val analytics = snapshot?.analytics
+    val inline = if (device == null) analytics?.sessions?.get(period.name.lowercase())
+        else analytics?.deviceSessions?.get(device)?.get(period.name.lowercase())
+    val result = relayPeriodView(hub, snapshot, device, period, chosen)
+    val window = result.data?.sessions?.takeIf { it.supported && (result.data.pagedSources > 0 || inline == null) } ?: inline
+    val rows = window?.rows.orEmpty()
+    val pagedTitles = if (showTitles && !result.loading && result.error == null)
+        rows.mapNotNull { row -> row.title?.let { row.key to it } }.toMap() else emptyMap()
+    val visibleNames = pagedTitles + liveTitles
     val now by produceState(java.time.Instant.now()) {
         while (true) {
             value = java.time.Instant.now()
             kotlinx.coroutines.delay(10_000)
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(today, { today = true; selected = null }, { Text("今日") })
-        FilterChip(!today, { today = false; selected = null }, { Text("本月") })
-        FilterChip(grouped, { grouped = !grouped; selected = null }, { Text("合并关联会话") })
+    RelayPeriodTabs(period, RelayPeriod.entries.filterNot { it == RelayPeriod.ALL_TIME || (it == RelayPeriod.DAY && chosen == null) }) { period = it }
+    if (period == RelayPeriod.DAY && chosen != null) SettingsHeading(chosen.toString())
+    RelayCoverage(result)
+    val availableTools = remember(rows) { rows.map { it.tool }.distinct().sortedBy(::toolLabel) }
+    if (availableTools.isNotEmpty() && selected == null) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FilterChip(tool == null, { tool = null }, { Text("全部工具") })
+            availableTools.forEach { id -> FilterChip(tool == id, { tool = id }, { Text(toolLabel(id)) }) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SessionSort.entries.forEach { item -> FilterChip(order == item, { order = item }, { Text(item.label) }) }
+        }
+        val subset = rows.filter { it.tool == tool }
+        if (tool != null && subset.isNotEmpty()) {
+            LedgerLine("工具小计", "${displayNumber(subset.mapNotNull { it.tokens }.sum())} Tokens")
+        }
     }
     if (window?.supported != true) {
-        Text(if (snapshot == null) "等待 Hub 快照" else "此范围暂无 Hub 会话数据")
+        if (!result.loading) Text(if (snapshot == null) "等待 Hub 快照" else "此范围暂无 Hub 会话明细")
         return
     }
-    if (window.omitted > 0) Text("部分会话未同步或超出显示范围（${window.omitted} 条）",
-        style = MaterialTheme.typography.labelMedium)
-    val groups = remember(rows, grouped) { if (grouped) groupSessions(rows) else rows.map { SessionGroup(listOf(it)) } }
+    if (window.omitted > 0) Text("有 ${window.omitted} 条会话明细未传到手机", style = MaterialTheme.typography.labelMedium)
+    val groups = remember(rows, grouped, order) {
+        val items = if (grouped) groupSessions(rows) else rows.map { SessionGroup(listOf(it)) }
+        val recent = compareByDescending<SessionGroup> { it.members.maxOf { row -> row.lastUsedAt.orEmpty() } }
+        val sorted = when (order) {
+            SessionSort.RECENT -> recent
+            SessionSort.TOKENS -> compareByDescending<SessionGroup> { it.tokens ?: -1 }.then(recent)
+            SessionSort.COST -> compareByDescending<SessionGroup> { it.costUsd ?: -1.0 }.then(recent)
+        }
+        items.sortedWith(sorted.thenBy { it.first.key })
+    }
     val current = groups.firstOrNull { it.first.key == selected }
     if (current != null) {
         androidx.activity.compose.BackHandler { selected = null }
@@ -205,36 +258,54 @@ internal fun SessionsScreen(snapshot: Snapshot?, device: String?, liveTitles: Ma
             LedgerLine("合计 Tokens", displayNumber(current.tokens))
             LedgerLine("合计预估成本", money(current.costUsd))
         }
-        current.members.forEach { row -> SessionDetail(row.copy(title = liveTitles[row.key]), snapshot?.collectors.orEmpty(), now) }
+        current.members.forEach { row ->
+            key(row.key) {
+                SessionDetail(row.copy(title = visibleNames[row.key]), snapshot?.collectors.orEmpty(), now)
+                if (period == RelayPeriod.TODAY) SessionLiveRate(snapshot, row, now)
+                if (hub != null) RelaySessionExtras(hub, row, snapshot?.relay)
+            }
+        }
         return
     }
     if (rows.isEmpty()) {
         Text("此范围没有会话")
         return
     }
+    FilterChip(grouped, { grouped = !grouped }, { Text("合并关联会话") })
     OutlinedTextField(query, { query = it }, label = { Text("筛选工具、项目或会话 ID") },
         singleLine = true, modifier = Modifier.fillMaxWidth())
-    val filtered = remember(groups, query, liveTitles) {
+    val filtered = remember(groups, query, tool, visibleNames) {
         val term = query.trim()
-        groups.filter { group -> term.isEmpty() || group.members.any { row ->
-            listOf(row.tool, toolLabel(row.tool), row.project, row.sessionId, liveTitles[row.key]).any { value ->
-                value?.contains(term, ignoreCase = true) == true
-            }
+        groups.filter { group -> group.members.any { row ->
+            (tool == null || tool == row.tool) &&
+                (term.isEmpty() || listOf(row.tool, toolLabel(row.tool), row.project, row.sessionId, visibleNames[row.key])
+                    .any { value -> value?.contains(term, ignoreCase = true) == true })
         } }
     }
-    var limit by rememberSaveable(key, query, device) { mutableIntStateOf(24) }
+    var limit by rememberSaveable(period, query, tool, device) { mutableIntStateOf(24) }
     filtered.take(limit).forEach { group ->
         val row = group.first
-        val status = if (today && snapshot?.stale != true) row.sessionState(now).label else null
+        val status = if (period == RelayPeriod.TODAY && snapshot?.stale != true) row.sessionState(now).label else null
         val summary = listOfNotNull(sessionSupportingText(row, snapshot?.collectors.orEmpty()).takeIf { it.isNotBlank() },
             status, "${group.members.size} 条关联".takeIf { group.members.size > 1 }).joinToString(" · ")
         SettingsGroup {
-            SettingRow(liveTitles[row.key] ?: "${toolLabel(row.tool)} · ${row.sessionId.takeLast(12)}",
+            SettingRow(visibleNames[row.key] ?: row.project ?: "${toolLabel(row.tool)} · ${row.sessionId.takeLast(12)}",
                 summary, value = displayCompactTokens(group.tokens), onClick = { selected = row.key })
         }
     }
     if (filtered.isEmpty()) Text("没有匹配的会话")
     else if (filtered.size > limit) TextButton({ limit += 24 }) { Text("显示更多") }
+}
+
+private enum class SessionSort(val label: String) { RECENT("最近活动"), TOKENS("用量"), COST("费用") }
+
+internal fun Range.relayPeriod(): RelayPeriod = when (this) {
+    Range.WEEK -> RelayPeriod.WEEK
+    Range.LAST_7 -> RelayPeriod.LAST7
+    Range.LAST_30 -> RelayPeriod.LAST30
+    Range.MONTH -> RelayPeriod.MONTH
+    Range.TOTAL, Range.YEAR, Range.LAST_365 -> RelayPeriod.ALL_TIME
+    else -> RelayPeriod.TODAY
 }
 
 private fun sessionSupportingText(row: SessionUsage, collectors: List<Collector>): String =
@@ -252,26 +323,57 @@ internal fun SessionDetail(row: SessionUsage, collectors: List<Collector>, now: 
         overflow = TextOverflow.Ellipsis)
     SettingsGroup {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            LedgerLine("会话 ID", row.sessionId)
+            LedgerLine("工具", toolLabel(row.tool))
             LedgerLine("Tokens", displayNumber(row.tokens))
             LedgerLine("预估成本", money(row.costUsd))
             LedgerLine("状态", row.sessionState(now).label)
+            row.activityAt?.let { LedgerLine("状态观测", displayClock(it)) }
+            row.startedAt?.let { LedgerLine("开始时间", displayClock(it)) }
             row.latestModel?.let { LedgerLine("最近模型", it) }
             row.reasoningEffort?.let { LedgerLine("推理强度", it) }
+            row.kind?.let { LedgerLine("会话类型", it) }
+            row.parentSessionId?.let { LedgerLine("父会话", it) }
+            if (row.archived) LedgerLine("记录", "已归档")
+            if (row.coverage == "observed-only") LedgerLine("覆盖", "仅限源端已观测用量")
             val output = row.timedOutput
             val duration = row.timedDurationMs
             if (output != null && duration != null && duration > 0) {
-                LedgerLine("估算生成速率", "${displayNumber(output * 1000.0 / duration)} tok/s")
+                LedgerLine("累积平均生成速度", "${displayNumber(output * 1000.0 / duration)} tok/s")
             }
             listOf("输入" to row.input, "缓存读取" to row.cacheRead, "缓存写入" to row.cacheWrite,
-                "输出" to row.output, "推理" to row.reasoning, "未计价 Tokens" to row.unpricedTokens).forEach { (label, value) ->
+                "输出" to row.output, "推理" to row.reasoning, "未计价 Tokens" to row.unpricedTokens,
+                "消息数" to row.messageCount).forEach { (label, value) ->
                 if (value != null) LedgerLine(label, displayNumber(value))
+            }
+            val cached = row.cacheRead
+            val input = row.input
+            if (cached != null && input != null && cached + input > 0) {
+                LedgerLine("输入缓存命中率", "${displayNumber(cached * 100.0 / (cached + input))}%")
+            }
+            row.promptCache?.takeUnless { row.archived }?.expiresAt(now)?.let {
+                LedgerLine("提示缓存预计到期", displayClock(it.toString()))
             }
             if (contextTokens != null && contextLimit != null) {
                 LedgerLine("上下文", "${displayNumber(contextTokens)} / ${displayNumber(contextLimit)}")
+                LedgerLine("上下文剩余", displayNumber((contextLimit - contextTokens).coerceAtLeast(0)))
                 ShareBar(contextTokens.toFloat() / contextLimit)
             }
         }
     }
     if (row.models.isNotEmpty()) SettingsHeading("模型")
-    row.models.forEach { LedgerLine(it.label, displayNumber(it.tokens)) }
+    row.models.forEach { model ->
+        LedgerLine(model.label, displayNumber(model.tokens))
+        row.modelComponents[model.key]?.let { part ->
+            SettingsGroup {
+                Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                    LedgerLine("已观测组成", "${displayNumber(part.observed)} / ${displayNumber(model.tokens)}")
+                    listOf("输入" to part.input, "缓存读取" to part.cacheRead, "缓存写入" to part.cacheWrite,
+                        "输出" to part.output).forEach { (label, amount) ->
+                        amount?.let { LedgerLine(label, displayNumber(it)) }
+                    }
+                }
+            }
+        }
+    }
 }

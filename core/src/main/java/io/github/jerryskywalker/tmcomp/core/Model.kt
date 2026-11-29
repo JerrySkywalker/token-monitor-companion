@@ -18,7 +18,14 @@ data class Period(
     val tools: List<UsageEntry> = emptyList(),
     val models: List<UsageEntry> = emptyList(),
     val toolModels: Map<String, List<UsageEntry>> = emptyMap(),
+    val modelThroughput: Map<String, Throughput> = emptyMap(),
+    val throughput: Throughput? = null,
 )
+
+@Serializable
+data class Throughput(val output: Long, val durationMs: Long) {
+    val perSecond: Double? get() = if (durationMs > 0) output * 1000.0 / durationMs else null
+}
 
 @Serializable
 data class UsageEntry(val key: String, val label: String, val tokens: Long, val costUsd: Double? = null)
@@ -70,10 +77,32 @@ data class Reading(
     val source: String? = null,
     val windowKind: String? = null,
     val windowMinutes: Long? = null,
+    val productId: String? = null,
+    val used: Double? = null,
+    val unit: String? = null,
+    val detail: String? = null,
+    val showMeter: Boolean = true,
+    val additional: Boolean = false,
+    val plan: String? = null,
+    val region: String? = null,
+    val balance: BalanceDetails? = null,
 ) {
     val toolKey: String get() = providerId ?: provider
     val shortWindow: Boolean get() = windowKind == "session" || (windowMinutes ?: Long.MAX_VALUE) < 1440
 }
+
+@Serializable
+data class BalanceTranche(val amount: Double, val currency: String?, val expiresAt: String?)
+
+@Serializable
+data class BalanceDetails(
+    val spending: Map<String, Double> = emptyMap(),
+    val tranches: List<BalanceTranche> = emptyList(),
+    val cash: Double? = null,
+    val gift: Double? = null,
+    val requestCount: Long? = null,
+    val trackingSince: String? = null,
+)
 
 @Serializable
 data class ToolSource(
@@ -102,14 +131,16 @@ data class Snapshot(
     val subscriptionsUpdatedAt: String? = null,
     val analytics: UsageAnalytics? = null,
     val accountPresentation: AccountPresentation? = null,
+    val relay: RelayCatalog? = null,
 ) {
     fun forWatch(pin: String?, keepTrends: Boolean = false): Snapshot {
         val sorted = readings.sortedWith(compareBy({ it.stale }, { it.remainingPercent ?: 101.0 }))
-        fun summary(period: Period) = period.copy(tools = period.tools.take(12), models = period.models.take(8), toolModels = emptyMap())
+        fun summary(period: Period) = period.copy(tools = period.tools.take(12), models = period.models.take(8), toolModels = emptyMap(), modelThroughput = emptyMap())
         return copy(
             today = summary(today), month = summary(month), week = null, allTime = null,
             history = (if (keepTrends) history else history.takeLast(30)).map { it.copy(tools = emptyList(), models = emptyList()) },
             analytics = null,
+            relay = null,
             accountPresentation = null,
             toolSources = emptyList(),
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
@@ -118,7 +149,8 @@ data class Snapshot(
             collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList()) },
             readings = (listOfNotNull(readings.find { it.id == pin }) +
                 sorted.filter { it.kind == "quota" }.take(64) +
-                sorted.filter { it.kind == "balance" }.take(12)).distinctBy { it.id },
+                sorted.filter { it.kind == "balance" }.take(12)).distinctBy { it.id }
+                .map { it.copy(balance = null) },
         )
     }
 }
@@ -198,6 +230,7 @@ class WatchTransfer(
     val secret: String? = null,
     val display: WatchDisplay? = null,
     val phoneLan: PhoneLanOffer? = null,
+    val publicStats: Boolean = false,
 )
 
 @Serializable

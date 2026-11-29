@@ -32,6 +32,12 @@ internal const val PHONE_VIEW_KEY = "hub_phone_view"
 private const val LINK_PREFIX = "hub_link_"
 
 @Serializable
+data class HubProfile(val id: String, val connection: HubConnection)
+
+@Serializable
+private data class HubProfiles(val values: List<HubProfile>)
+
+@Serializable
 data class WatchLink(val binding: String, val node: String)
 
 @Serializable
@@ -45,6 +51,13 @@ data class PhoneState(
     val quotaScope: String? = null,
     val subscriptions: SubscriptionState? = null,
 )
+
+internal fun PhoneState.forConnection(connection: HubConnection?): PhoneState {
+    val id = connection?.profileId
+    return if (connection == null || (id != null && quotaScope != id)) copy(
+        snapshot = null, quotaScope = id, subscriptions = null, usageError = null,
+    ) else this
+}
 
 @Serializable
 data class SubscriptionState(
@@ -66,10 +79,10 @@ class PhoneSync(context: Context) {
 
     fun state(): PhoneState {
         val encoded = storage.preferences.getString(PHONE_VIEW_KEY, null)
-        lastView?.let { (previous, state) -> if (previous === encoded) return state }
-        val state = encoded?.let { runCatching { wireJson.decodeFromString<PhoneState>(it) }.getOrNull() } ?: PhoneState()
+        val cached = lastView?.takeIf { it.first === encoded }?.second
+        val state = cached ?: encoded?.let { runCatching { wireJson.decodeFromString<PhoneState>(it) }.getOrNull() } ?: PhoneState()
         lastView = encoded to state
-        return state
+        return state.forConnection(storage.credentials())
     }
     fun changes() = storage.changes(PHONE_VIEW_KEY).map { state() }
     val sessionTitles get() = titles.asStateFlow()
@@ -83,7 +96,8 @@ class PhoneSync(context: Context) {
     private fun link(id: String) = storage.read<WatchLink>(LINK_PREFIX + id)
 
     private suspend fun save(value: PhoneState) {
-        val previous = state()
+        val scoped = state()
+        val previous = lastView?.second ?: scoped
         if (previous == value) return
         storage.write(PHONE_VIEW_KEY, value)
         if (previous.snapshot != value.snapshot || previous.usageError != value.usageError) {
@@ -91,16 +105,38 @@ class PhoneSync(context: Context) {
         }
     }
 
+    fun profiles(): List<HubProfile> = storage.protectedValue("hub_profiles", HubProfiles.serializer())?.values.orEmpty()
+
+    suspend fun removeProfile(id: String) = mutex.withLock {
+        require(state().quotaScope != id) { "请先切换到另一个 Hub" }
+        storage.saveProtected("hub_profiles", HubProfiles(profiles().filter { it.id != id }), HubProfiles.serializer())
+        attempt { QuotaHistory(context).use { it.clear(id) } }
+    }
+
     suspend fun connect(credentials: HubConnection) = mutex.withLock {
         val previous = state()
         val old = storage.credentials()
-        val sameHub = old?.origin == credentials.origin && old.secret == credentials.secret
+        val sameHub = old?.origin == credentials.origin && old.secret == credentials.secret &&
+            old.publicStats == credentials.publicStats
+        val saved = profiles()
+        val profile = saved.firstOrNull {
+            it.connection.origin == credentials.origin && it.connection.secret == credentials.secret &&
+                it.connection.publicStats == credentials.publicStats
+        }
+        val prior = old?.takeIf { !sameHub && previous.quotaScope != null &&
+            saved.none { profile -> profile.id == previous.quotaScope } }
+            ?.let { HubProfile(requireNotNull(previous.quotaScope), it) }
         val hub = Hub(credentials)
         val snapshot = hub.snapshot(previous.snapshot.takeIf { sameHub }, extendedTrends = true, includeAnalytics = true)
-        val quotaScope = previous.quotaScope.takeIf { sameHub } ?: UUID.randomUUID().toString()
-        val subscriptions = fetchSubscriptions(hub, snapshot, previous.subscriptions.takeIf { sameHub })
+        val quotaScope = previous.quotaScope.takeIf { sameHub } ?: profile?.id ?: UUID.randomUUID().toString()
+        val subscriptions = if (credentials.publicStats) null
+            else fetchSubscriptions(hub, snapshot, previous.subscriptions.takeIf { sameHub })
         recordQuotas(quotaScope, snapshot)
-        storage.saveCredentials(credentials)
+        val entries = listOf(HubProfile(quotaScope, credentials)) + listOfNotNull(prior) + saved.filterNot {
+            it.id == quotaScope || (it.connection.origin == credentials.origin && it.connection.publicStats == credentials.publicStats)
+        }
+        storage.saveProtected("hub_profiles", HubProfiles(entries), HubProfiles.serializer())
+        storage.saveCredentials(HubConnection(credentials.origin, credentials.secret, credentials.publicStats, quotaScope))
         rememberSessionTitles(quotaScope, snapshot)
         save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
         schedule(context)
@@ -109,6 +145,12 @@ class PhoneSync(context: Context) {
 
     suspend fun refresh() = mutex.withLock { refreshLocked() }
 
+    suspend fun refreshStream(connection: HubConnection, stats: String) = mutex.withLock {
+        val current = storage.credentials()
+        if (current?.origin == connection.origin && current.secret == connection.secret &&
+            current.publicStats == connection.publicStats) refreshLocked(stats)
+    }
+
     suspend fun refreshForPhoneSharing() = mutex.withLock {
         val last = state().snapshot?.retrievedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
         if (storage.credentials() != null && (last == null || last.isBefore(Instant.now().minusSeconds(45)))) {
@@ -116,17 +158,17 @@ class PhoneSync(context: Context) {
         }
     }
 
-    private suspend fun refreshLocked() {
+    private suspend fun refreshLocked(stats: String? = null) {
         val credentials = storage.credentials()
         val previous = state()
         val hub = credentials?.let(::Hub)
-        val usage = hub?.let { attempt { it.snapshot(previous.snapshot, extendedTrends = true, includeAnalytics = true) } }
+        val usage = hub?.let { attempt { it.snapshotFrom(stats, previous.snapshot, extendedTrends = true, includeAnalytics = true) } }
         if (usage != null) {
             val snapshot = usage.getOrNull()
             if (snapshot != null) {
                 val quotaScope = previous.quotaScope ?: UUID.randomUUID().toString()
                 recordQuotas(quotaScope, snapshot)
-                val subscriptions = fetchSubscriptions(hub, snapshot, previous.subscriptions)
+                val subscriptions = if (credentials.publicStats) null else fetchSubscriptions(hub, snapshot, previous.subscriptions)
                 rememberSessionTitles(quotaScope, snapshot)
                 save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
             } else {
@@ -265,10 +307,12 @@ class PhoneSync(context: Context) {
     }
 
     suspend fun clear() = mutex.withLock {
+        val id = state().quotaScope
+        storage.saveProtected("hub_profiles", HubProfiles(profiles().filter { it.id != id }), HubProfiles.serializer())
         storage.saveCredentials(null)
         titles.value = null
         save(state().copy(snapshot = null, usageError = null, quotaScope = null, subscriptions = null))
-        attempt { QuotaHistory(context).use { it.clear() } }
+        if (id != null) attempt { QuotaHistory(context).use { it.clear(id) } }
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC_NAME)
         syncWatches()
     }

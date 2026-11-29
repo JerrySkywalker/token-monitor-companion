@@ -15,7 +15,7 @@
   <a href="LICENSE">MIT License</a>
 </p>
 
-Token Monitor Companion is an open-source client for your existing Token Monitor Hub. The Android app works on its own. The optional Wear OS app can receive usage from the phone or connect to the Hub directly over Wi-Fi or available cellular data. A single Token Monitor Hub serves both apps. [Hub API](https://github.com/Javis603/token-monitor/blob/v0.95.1/docs/API.md#get-apistats)
+Token Monitor Companion is an open-source client for your existing Token Monitor Hub. The Android app works on its own. The optional Wear OS app can receive usage from the phone or connect to the Hub directly over Wi-Fi or available cellular data. A single Token Monitor Hub serves both apps. [Hub API](https://github.com/Javis603/token-monitor/blob/v0.101.0/docs/API.md)
 
 ## Screenshots
 
@@ -39,6 +39,16 @@ Token Monitor Companion is an open-source client for your existing Token Monitor
 - **Appearance and cache.** Choose system, light, dark, or OLED black on Android. Choose which colors represent rising and falling candles on the phone and in the watch display preset. The last snapshot stays available when the Hub is temporarily unreachable.
 
 The overview and Activity tab share calendar filters. Intraday charts use observed increments between successful fetches. Longer ranges use the Hub's daily history. Display intervals change chart buckets while keeping the existing fetch schedule. Quota history builds up on the phone from successful readings, and days without comparable observations remain blank.
+
+## Relay compatibility
+
+Open **Settings → Token Monitor Hub → Hub details** to inspect the relay type and published detail counts, manage encrypted Hub profiles or open shared settings. Android can read the official Node Hub and Cloudflare Worker. Choose **Worker public stats** to open an explicitly public Worker without sending credentials.
+
+Open **Activity → Sessions** for date, device, and tool filters. When the relay publishes daily detail pages, the app fills in sessions omitted from the overview snapshot. Projects can also retrieve paged lifetime rollups. Coverage labels identify devices that supplied complete details. On an AoXIUy Node Hub with online conversations enabled, open a supported Codex or Antigravity session and choose **View online conversation**. An online collector must have the transcript available. Shared settings and AoXIUy read-only reports, account pools, and approvals are accessible through Hub details.
+
+The Wear OS settings can also read a valid pairing code from an image. The phone sends the configuration over encrypted local Wi-Fi and shows confirmation after the watch verifies the Hub.
+
+[Relay interface coverage and emulator setup](docs/RELAY.md)
 
 ## Quick start
 

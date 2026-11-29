@@ -183,7 +183,7 @@ private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale:
 ) {
     val row = tile.reading
     val cached = stale || row.stale || locallyStale(row.observedAt, freshnessMs)
-    val percent = row.remainingPercent?.takeIf { row.kind == "quota" && !row.unlimited }
+    val percent = row.remainingPercent?.takeIf { row.kind == "quota" && !row.unlimited && row.showMeter }
     val amount = when {
         row.unlimited -> "不限量"
         percent != null -> displayNumber(percent) + "%"
@@ -206,6 +206,7 @@ private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale:
             }
             action + displayClock(it)
         },
+        row.productId,
         row.source?.takeUnless { it == accountSource }?.let(::sourceLabel),
         "缓存".takeIf { cached },
     ).joinToString(" · ")

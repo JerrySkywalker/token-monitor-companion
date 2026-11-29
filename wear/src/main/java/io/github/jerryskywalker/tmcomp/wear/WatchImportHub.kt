@@ -97,7 +97,7 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
                         }
                         WatchImportPurpose.HUB -> {
                             val hub = hubConnection(requireNotNull(incoming.origin) { "此配对码用于 Hub" },
-                                requireNotNull(incoming.secret) { "手机未发送 Hub Secret" }, BuildConfig.DEBUG)
+                                requireNotNull(incoming.secret) { "手机未发送 Hub Secret" }, BuildConfig.DEBUG, incoming.publicStats)
                             sync.configureLocalHub(hub, fromPhoneQr = true)
                             WatchHubResult(origin = hub.origin)
                         }

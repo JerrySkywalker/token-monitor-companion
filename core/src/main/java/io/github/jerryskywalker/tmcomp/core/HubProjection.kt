@@ -21,6 +21,10 @@ internal data class HubStats(
     val periodProjectsOmitted: JsonObject? = null,
     val projectsIncomplete: Boolean? = null,
     val syncSettingsRevisions: JsonObject? = null,
+    val fixedRangeRevisions: JsonObject? = null,
+    val allTimeProjectRevisions: JsonObject? = null,
+    val historyRevision: String? = null,
+    val deviceHistoryRevision: String? = null,
 )
 
 @Serializable
@@ -49,6 +53,9 @@ internal data class HubPeriod(
     val clientModelCosts: JsonObject? = null,
     val sessions: JsonObject? = null,
     val projects: JsonObject? = null,
+    val modelThroughput: JsonObject? = null,
+    val timedOutputTokens: JsonElement? = null,
+    val timedDurationMs: JsonElement? = null,
 )
 
 @Serializable
@@ -69,6 +76,10 @@ internal data class HubDevice(
     val osVersion: String? = null,
     val displayName: String? = null,
     val clientHealth: JsonObject? = null,
+    val periodWindows: JsonObject? = null,
+    val syncUploadIntervalMs: JsonElement? = null,
+    val trackedClients: List<String>? = null,
+    val allTimeTokensUnavailable: Boolean = false,
 )
 
 @Serializable
@@ -78,6 +89,7 @@ internal data class HubLimits(val updatedAt: JsonElement? = null, val providers:
 internal data class HubHistory(
     val daily: List<JsonObject?> = emptyList(),
     val dailyTotals: List<JsonObject?> = emptyList(),
+    val monthly: List<JsonObject?> = emptyList(),
     val summary: JsonObject? = null,
 )
 
@@ -92,17 +104,17 @@ private val providerLabels = mapOf(
 
 fun toolLabel(id: String): String = providerLabels[id] ?: id
 
-private fun JsonElement?.number(): Double? = (this as? JsonPrimitive)?.takeUnless { it.isString }
+internal fun JsonElement?.number(): Double? = (this as? JsonPrimitive)?.takeUnless { it.isString }
     ?.doubleOrNull?.takeIf(Double::isFinite)
-private fun JsonElement?.count(): Long? = number()?.takeIf {
+internal fun JsonElement?.count(): Long? = number()?.takeIf {
     it >= 0 && it <= 9_007_199_254_740_991.0 && it == it.toLong().toDouble()
 }?.toLong()
-private fun JsonElement?.string(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
-private fun JsonElement?.label(): String? = string()?.trim()?.take(70)?.takeIf(String::isNotEmpty)
+internal fun JsonElement?.string(): String? = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+internal fun JsonElement?.label(): String? = string()?.trim()?.take(70)?.takeIf(String::isNotEmpty)
 private fun JsonElement?.flag() = (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 private fun JsonElement?.instant(): Instant? = string()?.let { runCatching { Instant.parse(it) }.getOrNull() }
 private fun JsonElement?.orElse(next: JsonElement?) = if (this == null || this == JsonNull) next else this
-private fun stableId(vararg values: JsonElement): String = Base64.getUrlEncoder().withoutPadding()
+internal fun stableId(vararg values: JsonElement): String = Base64.getUrlEncoder().withoutPadding()
     .encodeToString(MessageDigest.getInstance("SHA-256").digest(JsonArray(values.toList()).toString().encodeToByteArray())).take(22)
 private fun isStale(at: Instant?, now: Instant, freshness: Long) = at == null || at.isBefore(now.minusMillis(freshness))
 
@@ -113,12 +125,18 @@ private fun breakdown(tokens: JsonObject?, costs: JsonObject?, max: Int) = token
         UsageEntry(key.take(100), (providerLabels[key] ?: key).take(100), count, costs?.get(key).number())
     }.sortedByDescending { it.tokens }.take(max)
 
+private fun throughput(output: JsonElement?, duration: JsonElement?): Throughput? {
+    val tokens = output.count() ?: return null
+    val ms = duration.count()?.takeIf { it > 0 } ?: return null
+    return Throughput(tokens, ms)
+}
+
 private fun parts(tokens: Long?, cacheRead: Long?, cacheWrite: Long?, output: Long?, unclassified: Long?): Long? {
     if (tokens == null || cacheRead == null || cacheWrite == null || output == null || unclassified == null) return null
     return (tokens - cacheRead - cacheWrite - output - unclassified).takeIf { it >= 0L }
 }
 
-private fun HubPeriod?.toPeriod(detailed: Boolean = true): Period {
+internal fun HubPeriod?.toPeriod(detailed: Boolean = true): Period {
     if (this == null) return Period()
     val tokens = totalTokens.count()
     val read = cacheReadTokens.count()
@@ -127,11 +145,17 @@ private fun HubPeriod?.toPeriod(detailed: Boolean = true): Period {
     val unknown = unclassifiedTokens.count() ?: 0L.takeIf { capabilities?.get("tokenComponents").flag() }
     return Period(tokens = tokens, costUsd = costUsd.number(), unpricedTokens = unpricedTokens.count(),
         input = parts(tokens, read, write, out, unknown), cacheRead = read, cacheWrite = write, output = out, unclassified = unknown,
-        tools = breakdown(clients, clientCosts, if (detailed) 80 else 30),
-        models = if (detailed) breakdown(models, modelCosts, 80) else emptyList(),
-        toolModels = clientModels.orEmpty().entries.take(if (detailed) 80 else 12).associate { (key, models) ->
-            key.take(100) to breakdown(models as? JsonObject, clientModelCosts?.get(key) as? JsonObject, if (detailed) 20 else 6)
-        })
+        tools = breakdown(clients, clientCosts, if (detailed) Int.MAX_VALUE else 30),
+        models = if (detailed) breakdown(models, modelCosts, Int.MAX_VALUE) else emptyList(),
+        toolModels = clientModels.orEmpty().entries.take(if (detailed) Int.MAX_VALUE else 12).associate { (key, models) ->
+            key.take(100) to breakdown(models as? JsonObject, clientModelCosts?.get(key) as? JsonObject, if (detailed) Int.MAX_VALUE else 6)
+        },
+        modelThroughput = if (detailed) modelThroughput.orEmpty().mapNotNull { (name, raw) ->
+            val value = raw as? JsonObject
+            throughput(value?.get("timedOutputTokens"), value?.get("timedDurationMs"))?.let { name to it }
+        }.toMap() else emptyMap(),
+        throughput = throughput(timedOutputTokens, timedDurationMs),
+    )
 }
 
 private fun historyRows(history: List<JsonObject?>, previous: List<TrendDay>, today: LocalDate,
@@ -197,11 +221,11 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
     val readings = mutableListOf<Reading>()
     val sources = mutableListOf<ToolSource>()
     val duplicates = mutableMapOf<List<JsonElement>, Int>()
-    for (account in stats.limits?.providers.orEmpty().take(120).filterNotNull()) {
+    for (account in stats.limits?.providers.orEmpty().filterNotNull()) {
         val provider = account["provider"].label() ?: "Unknown provider"
         val providerId = if (provider == "github-copilot") "copilot" else provider
         val label = account["providerLabel"].label() ?: providerLabels[provider] ?: provider
-        val reportedAccount = account["accountLabel"].orElse(account["accountName"]).label()
+        val reportedAccount = account["accountName"].orElse(account["accountLabel"]).label()
         val key = account["accountKey"].orElse(account["accountId"]).orElse(account["id"])
             .orElse(JsonPrimitive(reportedAccount.orEmpty())) ?: JsonPrimitive("")
         val shared = accountPresentation?.value?.let { it[provider] ?: it[providerId] }
@@ -214,7 +238,7 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
         val source = account["source"].label()
         val status = account["status"].label()
         sources += ToolSource(providerId, label, identity, status ?: "unknown", source, observed?.toString(), rank, plan)
-        val windows = (account["windows"] as? JsonArray).orEmpty().take(24).filterIsInstance<JsonObject>().toMutableList()
+        val windows = (account["windows"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>().toMutableList()
         val balance = account["balance"] as? JsonObject
         val legacy = account["balanceUsd"].number()
         if ((balance != null || legacy != null) && windows.none { it["metric"].string() == "credits" }) {
@@ -234,9 +258,10 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
             val name = window["label"].label() ?: windowKind ?: "Quota"
             val kind = when (window["metric"].string()) { "credits" -> "balance"; "spend" -> "spend"; else -> "quota" }
             val limitId = window["limitId"].takeUnless { it == JsonNull }
+            val product = window["productId"].label()
             val shape = listOf(JsonPrimitive(provider), key, JsonPrimitive(kind),
                 limitId ?: window["kind"].takeUnless { it == JsonNull } ?: JsonPrimitive(name),
-                if (limitId == null) JsonPrimitive(name) else JsonNull)
+                if (limitId == null) JsonPrimitive(name) else JsonNull) + listOfNotNull(product?.let(::JsonPrimitive))
             val index = duplicates.getOrDefault(shape, 0)
             duplicates[shape] = index + 1
             val remaining = window["remainingPercent"].number() ?: window["usedPercent"].number()?.let { 100.0 - it }
@@ -249,13 +274,18 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
                 observedAt = observed?.toString(), stale = account["stale"].flag() || (status != null && status != "ok") ||
                     isStale(observed, now, freshness) || (boundary != null && !boundary.isAfter(now)),
                 unlimited = window["unlimited"].flag(), providerId = providerId, accountId = identity,
-                source = window["source"].label() ?: source, windowKind = windowKind, windowMinutes = window["windowMinutes"].count())
+                source = window["source"].label() ?: source, windowKind = windowKind, windowMinutes = window["windowMinutes"].count(),
+                productId = product, used = window["used"].number(), unit = window["unit"].label(),
+                detail = window["detail"].string()?.take(350), showMeter = window.optionalFlag("showMeter") != false,
+                additional = window["additional"].flag(), plan = account["planLabel"].label(),
+                region = account["accountSelectionKey"].label(),
+                balance = balance?.takeIf { kind == "balance" }?.balanceDetails())
         }
     }
     val inputs = fallback?.dailyTotals.orEmpty().takeLast(400) +
         fallback?.daily.orEmpty().takeLast(400) + stats.historyPreview?.daily.orEmpty().takeLast(400)
     val (history, originals) = historyRows(inputs, previous, now.atZone(ZoneOffset.UTC).toLocalDate(), historyDays)
-    val collectors = stats.devices.take(20).mapIndexedNotNull { index, device ->
+    val collectors = stats.devices.take(if (includeAnalytics) Int.MAX_VALUE else 20).mapIndexedNotNull { index, device ->
         val id = device.deviceId.string()?.takeIf(String::isNotEmpty) ?: return@mapIndexedNotNull null
         val at = device.receivedAt.instant() ?: device.updatedAt.instant()
         Collector(stableId(JsonPrimitive("device"), JsonPrimitive(id)),
@@ -270,8 +300,19 @@ internal fun projectHub(stats: HubStats, fallback: HubHistory?, now: Instant, pr
         stats.periods.week?.toPeriod() ?: calendarWeek(history, originals), history, collectors, sources,
         subscriptionsUpdatedAt = stats.subscriptionsUpdatedAt,
         analytics = if (includeAnalytics) analytics(stats, fallback, previousAnalytics, now) else null,
+        relay = if (includeAnalytics) stats.relayCatalog() else null,
         accountPresentation = accountPresentation)
 }
+
+private fun JsonObject.balanceDetails() = BalanceDetails(
+    spending = listOf("todaySpend", "weekSpend", "monthSpend", "allTimeSpend", "searchSpend", "fetchSpend")
+        .mapNotNull { key -> get(key).number()?.let { key to it } }.toMap(),
+    tranches = (get("tranches") as? JsonArray).orEmpty().filterIsInstance<JsonObject>().mapNotNull { row ->
+        row["amount"].number()?.let { BalanceTranche(it, row["currency"].label(), row["expiresAt"].instant()?.toString()) }
+    },
+    cash = get("cashBalance").number(), gift = get("giftBalance").number(),
+    requestCount = get("requestCount").count(), trackingSince = get("trackingSince").instant()?.toString(),
+)
 
 private fun JsonObject.dailyBreakdown(key: String) = (this[key] as? JsonObject)?.entries.orEmpty()
     .take(100).mapNotNull { (id, raw) ->
@@ -282,9 +323,33 @@ private fun JsonObject.dailyBreakdown(key: String) = (this[key] as? JsonObject)?
         }
     }
 
-private fun JsonObject.trendDay(date: String) = TrendDay(
+internal fun JsonObject.trendDay(date: String) = TrendDay(
     date, this["tokens"].orElse(this["totalTokens"]).count(), this["cost"].orElse(this["costUsd"]).number(),
     dailyBreakdown("perClient"), dailyBreakdown("perModel"), this["activeTimeMs"].count(),
+)
+
+private fun HubStats.relayCatalog() = RelayCatalog(
+    sources = devices.mapNotNull { device ->
+        val id = device.deviceId.string()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        RelaySource(
+            key = stableId(JsonPrimitive("device"), JsonPrimitive(id)), id = id,
+            label = device.displayName?.trim()?.take(70)?.takeIf { it.isNotEmpty() } ?: device.hostname.label() ?: "采集设备",
+            day = (device.periodWindows?.get("today") as? JsonObject)?.get("key").string(),
+            fixedRevision = fixedRangeRevisions?.get(id).string(),
+            projectRevision = allTimeProjectRevisions?.get(id).string(),
+            projectsEnabled = device.projectsEnabled, historyAvailable = device.historyAvailable,
+            uploadIntervalMs = device.syncUploadIntervalMs.count(),
+            hasUse = device.periods?.allTime?.totalTokens.count()?.takeUnless { device.allTimeTokensUnavailable }
+                ?.let { it > 0 || (device.periods?.today?.totalTokens.count() ?: 0) > 0 ||
+                    (device.periods?.month?.totalTokens.count() ?: 0) > 0 },
+            timeZone = device.periodWindows?.get("timeZone").label(),
+            trackedClients = device.trackedClients.orEmpty(),
+        )
+    },
+    revisions = syncSettingsRevisions.orEmpty().mapNotNull { (name, value) ->
+        value.count()?.takeIf { it <= Int.MAX_VALUE }?.let { name to it.toInt() }
+    }.toMap(),
+    historyRevision = historyRevision, deviceHistoryRevision = deviceHistoryRevision,
 )
 
 private fun HubPeriods?.namedPeriods() = listOfNotNull(
@@ -294,11 +359,22 @@ private fun HubPeriods?.namedPeriods() = listOfNotNull(
 private fun JsonObject.optionalFlag(key: String) = (this[key] as? JsonPrimitive)
     ?.takeUnless { it.isString }?.booleanOrNull
 
-private fun JsonObject.session(key: String, deviceKeys: List<String>): SessionUsage? {
+internal fun JsonObject.session(key: String, deviceKeys: List<String>): SessionUsage? {
     val tool = this["client"].label() ?: key.substringBefore(':').take(64)
     val id = this["sessionId"].string() ?: key.substringAfter(':', "")
     if (tool.isBlank() || id.isBlank() || id.length > 512 || key.length > 640) return null
     val live = this["liveActivity"] as? JsonObject
+    val cache = (this["promptCache"] as? JsonObject)?.takeIf { tool == "claude" || tool == "claude-code" }
+    val components = (this["modelTokenComponents"] as? JsonObject).orEmpty().mapNotNull { (name, raw) ->
+        val data = raw as? JsonObject ?: return@mapNotNull null
+        val observed = data["totalTokens"].count() ?: return@mapNotNull null
+        val input = data["inputTokens"].count()
+        val read = data["cacheReadTokens"].count()
+        val write = data["cacheWriteTokens"].count()
+        val output = data["outputTokens"].count()
+        if (listOfNotNull(input, read, write, output).sum() > observed) return@mapNotNull null
+        name to ModelTokenComponents(observed, input, read, write, output)
+    }.toMap()
     return SessionUsage(
         key, tool, id,
         title = this["title"].label(),
@@ -311,7 +387,7 @@ private fun JsonObject.session(key: String, deviceKeys: List<String>): SessionUs
         context = this["contextTokens"].count().takeIf { (this["contextWindow"].count() ?: 0L) > 0 },
         contextLimit = this["contextWindow"].count()?.takeIf { it > 0 },
         startedAt = this["startedAt"].instant()?.toString(), lastUsedAt = this["lastUsedAt"].instant()?.toString(),
-        models = breakdown(this["models"] as? JsonObject, this["modelCosts"] as? JsonObject, 30),
+        models = breakdown(this["models"] as? JsonObject, this["modelCosts"] as? JsonObject, Int.MAX_VALUE),
         latestModel = this["latestModel"].label(), reasoningEffort = this["reasoningEffort"].label(),
         timedOutput = this["timedOutputTokens"].count(), timedDurationMs = this["timedDurationMs"].count(),
         deviceKeys = deviceKeys,
@@ -321,6 +397,13 @@ private fun JsonObject.session(key: String, deviceKeys: List<String>): SessionUs
         kind = this["sessionKind"].label(), turnEnded = optionalFlag("turnEnded"), waitingForInput = optionalFlag("waitingForInput"),
         activity = live?.get("state").label(), activityAt = live?.get("observedAt").instant()?.toString(),
         archived = this["archived"].flag(),
+        coverage = this["usageCoverage"].label(),
+        messageCount = this["messageCount"].count(),
+        modelComponents = components,
+        promptCache = cache?.get("observedAt").instant()?.let { at ->
+            cache?.get("ttlSeconds").count()?.takeIf { it in setOf(300L, 1_800L, 3_600L) }
+                ?.let { PromptCacheReading(at.toString(), it) }
+        },
     )
 }
 
@@ -338,17 +421,21 @@ private fun HubPeriods?.sessionWindows(
     name to SessionWindow(rows.take(capacity), missing, source != null || missing > 0)
 }
 
+internal fun projectUsage(key: String, row: JsonObject) = ProjectUsage(
+    key, row["label"].label() ?: key.take(70),
+    row["totalTokens"].orElse(row["tokens"]).count(), row["costUsd"].number(),
+    breakdown(row["clients"] as? JsonObject, row["clientCosts"] as? JsonObject, Int.MAX_VALUE),
+    breakdown(row["models"] as? JsonObject, row["modelCosts"] as? JsonObject, Int.MAX_VALUE),
+)
+
 private fun HubPeriods?.projects(omitted: JsonObject?, incomplete: Boolean): Map<String, ProjectWindow> =
     namedPeriods().associate { (name, period) ->
         val input = period.projects.orEmpty()
         val rows = input.entries.mapNotNull { (key, value) ->
             val row = value as? JsonObject ?: return@mapNotNull null
-            ProjectUsage(key.take(200), row["label"].label() ?: key.take(70),
-                row["totalTokens"].orElse(row["tokens"]).count(), row["costUsd"].number(),
-                breakdown(row["clients"] as? JsonObject, row["clientCosts"] as? JsonObject, 40),
-                breakdown(row["models"] as? JsonObject, row["modelCosts"] as? JsonObject, 50))
+            projectUsage(key, row)
         }.sortedByDescending { it.tokens ?: -1 }
-        name to ProjectWindow(rows.take(300), input.size > minOf(rows.size, 300) ||
+        name to ProjectWindow(rows, input.size > rows.size ||
             (omitted?.get(name).count() ?: 0) > 0 || name == "allTime" && incomplete)
     }
 
@@ -365,11 +452,11 @@ private fun analytics(stats: HubStats, fallback: HubHistory?, previous: UsageAna
         stats.historyPreview?.summary?.optionalFlag("activeDaysComplete") != false) {
         previous?.calendar ?: CalendarHistory()
     } else CalendarHistory()
-    val keys = stats.devices.take(20).mapNotNull { device ->
+    val keys = stats.devices.mapNotNull { device ->
         val id = device.deviceId.string()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         stableId(JsonPrimitive("device"), JsonPrimitive(id)) to device
     }
-    val deviceBudget = minOf(200, 600 / keys.size.coerceAtLeast(1))
+    val deviceBudget = Int.MAX_VALUE
     val sessions = keys.associate { (key, device) ->
         key to device.periods.sessionWindows(device.sessionDetailsOmitted, { _, _ -> listOf(key) }, deviceBudget)
     }
@@ -383,12 +470,20 @@ private fun analytics(stats: HubStats, fallback: HubHistory?, previous: UsageAna
     }
     return UsageAnalytics(
         calendar, stats.periods.sessionWindows(stats.sessionDetailsOmitted,
-            { period, row -> byRow[period to row].orEmpty().distinct() }, 600),
+            { period, row -> byRow[period to row].orEmpty().distinct() }, Int.MAX_VALUE),
         sessions, stats.periods.projects(stats.periodProjectsOmitted, stats.projectsIncomplete == true),
         keys.associate { (key, device) ->
             key to device.periods.projects(device.periodProjectsOmitted,
                 device.allTimeProjectsIncomplete == true || device.allTimeProjectsOmitted == true || device.projectsEnabled == false)
         },
+        monthly = (fallback?.monthly?.takeIf { it.isNotEmpty() } ?: stats.historyPreview?.monthly).orEmpty()
+            .mapNotNull { row -> row?.let { (it["month"].orElse(it["date"])).string()?.let(it::trendDay) } }
+            .ifEmpty { previous?.monthly.orEmpty() },
+        historySummary = (fallback?.summary ?: stats.historyPreview?.summary)?.let { summary ->
+            val full = summary["activeDaysComplete"].flag()
+            HistorySummary(summary["totalTokens"].count(), summary["totalCost"].number(),
+                summary["activeDays"].count(), summary["activeTimeMs"].count(), full)
+        } ?: previous?.historySummary,
     )
 }
 

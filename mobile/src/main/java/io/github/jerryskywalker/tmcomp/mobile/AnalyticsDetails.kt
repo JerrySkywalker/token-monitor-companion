@@ -26,6 +26,9 @@ internal fun ModelsScreen(snapshot: Snapshot?, scope: DashboardScope) {
         SettingsHeading(model.label)
         LedgerLine("Tokens", displayNumber(model.tokens))
         LedgerLine("预估成本", money(model.costUsd))
+        snapshot?.period(scope)?.modelThroughput?.get(model.key)?.perSecond?.let {
+            LedgerLine("已计时输出", "${displayNumber(it)} tok/s")
+        }
         val tools = snapshot?.period(scope)?.toolModels.orEmpty().mapNotNull { (tool, rows) ->
             rows.firstOrNull { it.key == model.key }?.let { tool to it }
         }
@@ -40,26 +43,31 @@ internal fun ModelsScreen(snapshot: Snapshot?, scope: DashboardScope) {
     }
     OutlinedTextField(query, { query = it }, label = { Text("筛选模型") }, singleLine = true,
         modifier = Modifier.fillMaxWidth())
-    models.filter { it.label.contains(query.trim(), ignoreCase = true) }.take(60).forEach { row ->
+    var limit by rememberSaveable(query, scope.range, scope.device) { mutableIntStateOf(48) }
+    val filtered = models.filter { it.label.contains(query.trim(), ignoreCase = true) }
+    filtered.take(limit).forEach { row ->
         SettingsGroup {
             SettingRow(row.label, money(row.costUsd), value = displayCompactTokens(row.tokens), onClick = { selected = row.key })
         }
     }
+    if (filtered.size > limit) TextButton({ limit += 48 }) { Text("显示更多模型") }
 }
 
 @Composable
-internal fun ProjectsScreen(snapshot: Snapshot?, device: String?) {
+internal fun ProjectsScreen(snapshot: Snapshot?, device: String?, hub: Hub?, initialRange: Range, day: String? = null) {
     val analytics = snapshot?.analytics
-    var duration by rememberSaveable { mutableStateOf("today") }
+    val chosen = day?.let { runCatching { java.time.LocalDate.parse(it) }.getOrNull() }
+    var duration by rememberSaveable(initialRange, day) { mutableStateOf(if (chosen == null) initialRange.relayPeriod() else RelayPeriod.DAY) }
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable(device, duration) { mutableStateOf<String?>(null) }
-    val window = (if (device == null) analytics?.projects else analytics?.deviceProjects?.get(device))?.get(duration)
+    val inline = (if (device == null) analytics?.projects else analytics?.deviceProjects?.get(device))
+        ?.get(if (duration == RelayPeriod.ALL_TIME) "allTime" else duration.name.lowercase())
+    val coverage = relayPeriodView(hub, snapshot, device, duration, chosen)
+    val window = coverage.data?.projects?.takeIf { coverage.data.pagedSources > 0 || inline == null } ?: inline
     val rows = window?.rows.orEmpty()
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("today" to "今日", "month" to "本月", "allTime" to "累计").forEach { (key, label) ->
-            FilterChip(duration == key, { duration = key }, { Text(label) })
-        }
-    }
+    RelayPeriodTabs(duration, RelayPeriod.entries.filterNot { it == RelayPeriod.DAY && chosen == null }) { duration = it }
+    if (duration == RelayPeriod.DAY && chosen != null) SettingsHeading(chosen.toString())
+    RelayCoverage(coverage)
     if (window?.incomplete == true) Text("项目归属不完整", style = MaterialTheme.typography.labelMedium)
     val project = rows.firstOrNull { it.key == selected }
     if (project != null) {
@@ -82,12 +90,15 @@ internal fun ProjectsScreen(snapshot: Snapshot?, device: String?) {
     }
     OutlinedTextField(query, { query = it }, label = { Text("筛选项目") }, singleLine = true,
         modifier = Modifier.fillMaxWidth())
-    rows.filter { it.label.contains(query.trim(), ignoreCase = true) }.take(60).forEach { row ->
+    var limit by rememberSaveable(query, device, duration) { mutableIntStateOf(48) }
+    val filtered = rows.filter { it.label.contains(query.trim(), ignoreCase = true) }
+    filtered.take(limit).forEach { row ->
         SettingsGroup {
             SettingRow(row.label, money(row.costUsd), value = displayCompactTokens(row.tokens),
                 onClick = { selected = row.key })
         }
     }
+    if (filtered.size > limit) TextButton({ limit += 48 }) { Text("显示更多项目") }
 }
 
 private enum class StackBy(val label: String) { TOTAL("总计"), TOOL("按工具"), MODEL("按模型") }

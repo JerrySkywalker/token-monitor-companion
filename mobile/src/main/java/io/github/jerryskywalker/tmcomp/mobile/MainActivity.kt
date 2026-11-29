@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -99,6 +100,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var state by remember { mutableStateOf(sync.state()) }
     var credentials by remember { mutableStateOf(sync.storage.credentials()) }
+    val relayHub = remember(credentials?.origin, credentials?.secret, credentials?.publicStats) { credentials?.let(::Hub) }
+    val detailsHub = relayHub.takeUnless { credentials?.publicStats == true }
+    var profileGeneration by remember { mutableIntStateOf(0) }
+    val profiles = remember(state.quotaScope, profileGeneration) { sync.profiles() }
     var busy by remember { mutableStateOf(false) }
     var hubReachable by remember { mutableStateOf<Boolean?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -126,6 +131,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var range by rememberSaveable { mutableStateOf(pinnedRanges.first().name) }
     var activityRange by rememberSaveable { mutableStateOf<Range?>(null) }
     var activityPanel by rememberSaveable { mutableStateOf(ActivityPanel.TREND) }
+    var activityDay by rememberSaveable { mutableStateOf<String?>(null) }
     var collector by rememberSaveable { mutableStateOf<String?>(null) }
     var layout by remember { mutableStateOf(cards(context)) }
     var quotaOrders by remember { mutableStateOf(sync.storage.read<Map<String, List<String>>>(QUOTA_ORDER_KEY).orEmpty()) }
@@ -209,7 +215,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             "watchHub" -> watchHubParent
             "watchDisplay" -> watchDisplayParent
             "watchPreset" -> "wear"
-            "hubEdit" -> "server"
+            "hubEdit", "hubProfiles", "relayExtras" -> "server"
             else -> ""
         }
     }
@@ -227,6 +233,21 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             runCatching { WatchPairingCode.parse(contents) }
                 .onSuccess { watchCode = it; error = null }
                 .onFailure { error = it.message }
+        }
+    }
+
+    val imageScanner = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val code = readWatchQrImage(context.contentResolver, uri)
+                scanPurpose = WatchQrPurpose.HUB
+                watchCode = code
+                error = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                error = failure.message ?: "无法识别配对码"
+            }
         }
     }
 
@@ -298,7 +319,11 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         PhoneSync.schedule(context)
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch { sync.watchUpdates().collect { sync.observeWatches() } }
-            Hub(connection).refreshWhileVisible(60_000) {
+            Hub(connection).refreshWhileVisible(60_000, onStats = { raw ->
+                try { sync.refreshStream(connection, raw) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* REST polling can recover the view. */ }
+            }) {
                 try {
                     sync.refresh()
                 } catch (cancelled: CancellationException) {
@@ -336,10 +361,13 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "favorites" -> "关注额度"
         "collectors" -> "Hub 采集设备"
         "collectorDiagnostics" -> "采集诊断"
+        "collectorDetail" -> "设备详情"
         "wear", "watch" -> "Wear OS"
         "watchDisplay", "watchPreset" -> "手表显示设置"
         "server" -> "Hub 详情"
         "hubEdit" -> "编辑手机 Hub"
+        "hubProfiles" -> "Hub 配置"
+        "relayExtras" -> "共享设置与扩展"
         "watchHub" -> "手表 Hub 直连设置"
         "quotaDetail" -> "账户额度明细"
         "subscriptionEdit" -> "订阅资料"
@@ -394,10 +422,18 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             if (busy && !inSettings && !activityRoot) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             if (credentials == null) {
-                HubForm(startAddress = "", busy = busy, submit = "连接 Hub") { address, secret ->
+                PhoneHubForm("", false, busy, "连接 Hub") { address, secret, public ->
                     act {
-                        sync.connect(hubConnection(address, secret, BuildConfig.DEBUG))
+                        sync.connect(hubConnection(address, secret, BuildConfig.DEBUG, public))
                         hubReachable = true
+                    }
+                }
+                if (profiles.isNotEmpty()) {
+                    SettingsHeading("已保存的 Hub")
+                    profiles.forEach { profile ->
+                        SettingRow(profile.connection.origin, enabled = !busy, onClick = {
+                            act { sync.connect(profile.connection) }
+                        })
                     }
                 }
             } else {
@@ -449,6 +485,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         back()
                     }
                     "collectorDiagnostics" -> CollectorDiagnostics(snapshot)
+                    "collectorDetail" -> RelayDeviceDetail(snapshot, collector, onActivity = { panel ->
+                        activityPanel = panel
+                        activityDay = null
+                        tab = 2
+                        screen = ""
+                    })
                     "collectors" -> CollectorSettings(snapshot, collectorDisplay) { next ->
                         sync.storage.write(COLLECTOR_DISPLAY, next)
                         collectorDisplay = next
@@ -512,12 +554,44 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         sync.storage.write(QUOTA_LAYOUT_KEY, next)
                         quotaLayout = next
                     }
-                    "server" -> ServerSettings(credentials?.origin.orEmpty(), hubReachable, snapshot, stale,
-                        state.usageError, busy, ::checkConnection, onEdit = { screen = "hubEdit" }, onClear = { confirmClear = true })
-                    "hubEdit" -> HubForm(credentials?.origin.orEmpty(), busy, "保存手机 Hub") { address, secret ->
+                    "server" -> {
+                        ServerSettings(credentials?.origin.orEmpty(), hubReachable, snapshot, stale,
+                            state.usageError, busy, ::checkConnection, onEdit = { screen = "hubEdit" }, onClear = { confirmClear = true })
+                        relayHub?.let { current ->
+                            RelayServerDetails(current, snapshot, credentials?.publicStats == true,
+                                onProfiles = { screen = "hubProfiles" }, onExtras = { screen = "relayExtras" })
+                        }
+                    }
+                    "relayExtras" -> detailsHub?.let { RelayExtras(it, snapshot?.relay) }
+                    "hubProfiles" -> {
+                        SettingsHeading("已保存的 Hub")
+                        profiles.forEach { profile ->
+                            val current = profile.id == state.quotaScope
+                            SettingsGroup {
+                                SettingRow(profile.connection.origin,
+                                    if (profile.connection.publicStats) "公开聚合" else "私有统计",
+                                    value = "当前".takeIf { current }, enabled = !busy && !current,
+                                    onClick = { act { sync.connect(profile.connection); screen = "server" } })
+                                if (!current) SettingRow("移除此配置", enabled = !busy, onClick = {
+                                    act { sync.removeProfile(profile.id); profileGeneration++ }
+                                })
+                            }
+                        }
+                        SettingsHeading("添加 Hub")
+                        PhoneHubForm("", false, busy, "保存并连接") { address, secret, public ->
+                            act {
+                                sync.connect(hubConnection(address, secret, BuildConfig.DEBUG, public))
+                                profileGeneration++
+                                screen = "server"
+                            }
+                        }
+                    }
+                    "hubEdit" -> PhoneHubForm(credentials?.origin.orEmpty(), credentials?.publicStats == true, busy,
+                        "保存手机 Hub") { address, secret, public ->
                         act {
-                            sync.connect(hubConnection(address, secret, BuildConfig.DEBUG))
+                            sync.connect(hubConnection(address, secret, BuildConfig.DEBUG, public))
                             hubReachable = true
+                            profileGeneration++
                             screen = "server"
                         }
                     }
@@ -562,7 +636,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                     "wear", "watch" -> {
                         if (screen == "wear") {
                             WearPairingEntry(busy, state.wearAvailable == false,
-                                onScan = { scanWatch() }, onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) })
+                                onScan = { scanWatch() }, onImage = {
+                                    try { imageScanner.launch("image/*") }
+                                    catch (_: ActivityNotFoundException) { error = "此设备没有图片选择器" }
+                                }, onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) })
                             if (lanPeers.isNotEmpty()) {
                                 SettingsHeading("局域网手表")
                                 SettingsGroup {
@@ -639,8 +716,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         2 -> {
                             ActivityPanels(activityPanel) { activityPanel = it }
                             when (activityPanel) {
-                                ActivityPanel.CALENDAR -> ContributionScreen(snapshot)
-                                ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device, visibleTitles)
+                                ActivityPanel.CALENDAR -> ContributionScreen(snapshot) { day ->
+                                    activityDay = day
+                                    activityPanel = ActivityPanel.SESSIONS
+                                }
+                                ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device, visibleTitles, detailsHub, activityScope.range, activityDay,
+                                    showTitles = state.usageError == null)
                                 ActivityPanel.MODELS -> {
                                     ScopePicker(snapshot, dashboardScope, { next ->
                                         activityRange = null
@@ -648,7 +729,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                     }, pinnedRanges)
                                     ModelsScreen(snapshot, dashboardScope)
                                 }
-                                ActivityPanel.PROJECTS -> ProjectsScreen(snapshot, activityScope.device)
+                                ActivityPanel.PROJECTS -> ProjectsScreen(snapshot, activityScope.device, detailsHub, activityScope.range, activityDay)
                                 ActivityPanel.TREND -> ActivityScreen(snapshot, activityScope, pinnedRanges, trendStyle,
                             trendIntervals.forRange(activityScope.range), candleColors,
                             onScope = { next ->
@@ -662,12 +743,13 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                 trendIntervals = trendIntervals.withRange(activityScope.range, next)
                                 sync.storage.write(TREND_INTERVAL_KEY, trendIntervals)
                                 refreshWidgets()
-                            }, onTool = { toolId = it; screen = "activityTool" })
+                            }, onTool = { toolId = it; screen = "activityTool" }, hub = detailsHub,
+                                onCalendar = { activityPanel = ActivityPanel.CALENDAR })
                             }
                         }
                         3 -> DevicesTab(snapshot, collectorDisplay, onDevice = { device ->
                             collector = device
-                            tab = 0
+                            screen = "collectorDetail"
                         }, onWear = {
                             tab = 4
                             screen = "wear"

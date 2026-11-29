@@ -218,7 +218,7 @@ class WatchSync(context: Context) {
         if (connection == null || setup.id != id || setup.binding != connection.binding || connection.node != node) {
             return@withLock WatchHubResult(error = "手表未与这台手机绑定")
         }
-        val hub = hubConnection(setup.hub.origin, setup.hub.secret, BuildConfig.DEBUG)
+        val hub = hubConnection(setup.hub.origin, setup.hub.secret, BuildConfig.DEBUG, setup.hub.publicStats)
         val current = view()
         val config = requireNotNull(current.config) { "请先在手机上完成手表绑定" }
         saveHub(hub, current, config)

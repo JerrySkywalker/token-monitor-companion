@@ -80,7 +80,7 @@ class DashboardWidget : GlanceAppWidget() {
         val storage = DeviceStorage(context)
         val key = widgetKey(appWidgetId)
         fun read() = WidgetView(storage.read<WidgetSelection>(key) ?: WidgetSelection(),
-            storage.read<PhoneState>(PHONE_VIEW_KEY), storage.read<TrendStyle>(TREND_STYLE_KEY) ?: TrendStyle.LINE,
+            storage.read<PhoneState>(PHONE_VIEW_KEY)?.forConnection(storage.credentials()), storage.read<TrendStyle>(TREND_STYLE_KEY) ?: TrendStyle.LINE,
             storage.read<TrendIntervals>(TREND_INTERVAL_KEY) ?: TrendIntervals(),
             storage.read<List<FavoriteQuota>>(FAVORITE_QUOTAS_KEY), storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM,
             storage.read<FavoriteQuotaDisplay>(FAVORITE_QUOTA_DISPLAY) ?: FavoriteQuotaDisplay(),
@@ -284,7 +284,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
         }
         val storage = DeviceStorage(this)
         val saved = storage.read<WidgetSelection>(widgetKey(id)) ?: WidgetSelection()
-        val snapshot = storage.read<PhoneState>(PHONE_VIEW_KEY)?.snapshot
+        val snapshot = storage.read<PhoneState>(PHONE_VIEW_KEY)?.forConnection(storage.credentials())?.snapshot
         val theme = storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM
         setContent {
             MaterialTheme(colorScheme = theme.colors()) {

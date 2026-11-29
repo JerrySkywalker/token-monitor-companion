@@ -89,12 +89,12 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
         QuotaHistoryView(points, days)
     }
 
-    suspend fun clear() = withContext(Dispatchers.IO) {
+    suspend fun clear(scope: String) = withContext(Dispatchers.IO) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("observations", null, null)
-            db.delete("daily", null, null)
+            db.delete("observations", "scope = ?", arrayOf(scope))
+            db.delete("daily", "scope = ?", arrayOf(scope))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

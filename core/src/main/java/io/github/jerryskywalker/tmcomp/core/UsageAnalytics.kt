@@ -39,7 +39,24 @@ data class SessionUsage(
     val activity: String? = null,
     val activityAt: String? = null,
     val archived: Boolean = false,
+    val coverage: String? = null,
+    val messageCount: Long? = null,
+    val modelComponents: Map<String, ModelTokenComponents> = emptyMap(),
+    val promptCache: PromptCacheReading? = null,
 )
+
+@Serializable
+data class ModelTokenComponents(
+    val observed: Long, val input: Long?, val cacheRead: Long?, val cacheWrite: Long?, val output: Long?,
+)
+
+@Serializable
+data class PromptCacheReading(val observedAt: String, val ttlSeconds: Long) {
+    fun expiresAt(now: Instant): Instant? {
+        val observed = runCatching { Instant.parse(observedAt) }.getOrNull() ?: return null
+        return observed.plusSeconds(ttlSeconds).takeIf { observed <= now && it > now }
+    }
+}
 
 @Serializable
 data class SessionWindow(
@@ -79,7 +96,13 @@ data class UsageAnalytics(
     val projects: Map<String, ProjectWindow> = emptyMap(),
     val deviceProjects: Map<String, Map<String, ProjectWindow>> = emptyMap(),
     val deviceDaily: Map<String, List<TrendDay>> = emptyMap(),
+    val monthly: List<TrendDay> = emptyList(),
+    val historySummary: HistorySummary? = null,
 )
+
+@Serializable
+data class HistorySummary(val tokens: Long?, val cost: Double?, val activeDays: Long?, val activeTimeMs: Long?,
+    val complete: Boolean)
 
 data class ActivityCounts(val active: Int, val currentStreak: Int, val longestStreak: Int, val known: Int)
 

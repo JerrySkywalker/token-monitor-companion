@@ -1,5 +1,9 @@
 # 本地验收记录
 
+## v0.8.0 Relay 数据与在线会话
+
+[本轮脱敏验收记录](ACCEPTANCE-v0.8.0.md)包含双端 APK 检查、官方 Node 与 Worker、AoXIUy 扩展及 Android/Wear OS 模拟器验收结果。
+
 ## v0.7.0 成本、导出与移动展示
 
 - 本地 CI 通过 33 项 Kotlin 单测、两端 Lint、Debug 和 Release 构建。
