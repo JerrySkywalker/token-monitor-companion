@@ -35,7 +35,17 @@ internal fun CandleColors.chartColor(rising: Boolean, dark: Boolean): Color = if
 internal fun Snapshot.trend(
     scope: DashboardScope, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault(),
     interval: TrendInterval = TrendInterval.NATIVE, now: Instant = Instant.now(),
-) = trend(scope.range, scope.device, today, zone, interval = interval, now = now)
+): TrendSeries {
+    val day = scope.day.asUsageDay()
+    if (day != null) {
+        val publishedZones = relay?.sources.orEmpty().filter { scope.device == null || it.key == scope.device }
+            .mapNotNull { it.timeZone?.let { name -> runCatching { ZoneId.of(name) }.getOrNull() } }.distinct()
+        if (publishedZones.size > 1) return TrendSeries(emptyList(), "00:00", "24:00", intraday = true)
+        val sourceZone = publishedZones.singleOrNull() ?: zone
+        return trend(Range.TODAY, device = scope.device, today = day, zone = sourceZone, interval = interval, now = now)
+    }
+    return trend(scope.range, device = scope.device, today = today, zone = zone, interval = interval, now = now)
+}
 
 @Composable
 internal fun TrendPlot(series: TrendSeries, style: TrendStyle = TrendStyle.LINE, cost: Boolean = false, compact: Boolean = false,

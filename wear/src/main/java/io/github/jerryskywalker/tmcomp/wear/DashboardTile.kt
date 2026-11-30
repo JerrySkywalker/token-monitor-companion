@@ -13,6 +13,9 @@ import androidx.wear.tiles.TileBuilders.Tile
 import androidx.wear.tiles.TileService
 import io.github.jerryskywalker.tmcomp.core.DeviceStorage
 import io.github.jerryskywalker.tmcomp.core.Mode
+import io.github.jerryskywalker.tmcomp.core.WatchDisplay
+import io.github.jerryskywalker.tmcomp.core.quotaAnnotations
+import java.time.Instant
 import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.displayCompactTokens
 import io.github.jerryskywalker.tmcomp.core.locallyStale
@@ -34,9 +37,19 @@ class DashboardTile : TileService() {
         val choice = storage.read<String>("watch_ring_provider")
         val pin = snapshot?.readings?.firstOrNull { it.id == view.config?.pinnedId }
         val ring = (choice ?: pin?.toolKey)?.takeIf { it.isNotEmpty() }
-        val quota = snapshot?.readings.orEmpty().filter { it.toolKey == ring && it.kind == "quota" && it.shortWindow }
-            .filter { !it.stale && !locallyStale(it.observedAt, snapshot?.freshnessMs ?: 0) }
-            .minByOrNull { it.remainingPercent ?: 101.0 }
+        val display = view.config?.display ?: WatchDisplay()
+        val showQuotaDetails = display.tileResetTime || display.tileResetCredits
+        val provider = ring ?: if (showQuotaDetails) {
+            snapshot?.readings.orEmpty().filter { it.kind == "quota" }
+                .minWithOrNull(compareBy({ it.stale }, { it.toolKey != "codex" }, { it.remainingPercent ?: 101.0 }))?.toolKey
+        } else null
+        val quota = snapshot?.readings.orEmpty().filter { it.toolKey == provider && it.kind == "quota" }
+            .minWithOrNull(compareBy({ it.stale }, { !it.shortWindow }, { it.remainingPercent ?: 101.0 }))
+        val quotaCached = quota?.let { it.stale || locallyStale(it.observedAt, snapshot?.freshnessMs ?: 0) } == true
+        val annotations = if (showQuotaDetails && snapshot != null && quota != null) {
+            snapshot.quotaAnnotations(quota, display.tileResetTime, display.tileResetCredits, Instant.now()).take(2)
+        } else emptyList()
+
         val open = ModifiersBuilders.Clickable.Builder()
             .setId("open-dashboard")
             .setOnClick(ActionBuilders.LaunchAction.Builder().setAndroidActivity(
@@ -48,8 +61,9 @@ class DashboardTile : TileService() {
             .addContent(line("Tokens · 今天", 12f))
             .addContent(line(displayCompactTokens(snapshot?.today?.tokens), 23f))
             .addContent(line("本月 " + displayCompactTokens(snapshot?.month?.tokens), 13f))
-        if (ring != null) text.addContent(line(
-            (quota?.provider ?: pin?.provider ?: ring) + " · " + if (cached) "—" else quota?.value() ?: "—", 11f))
+        if (provider != null) text.addContent(line(
+            (quota?.provider ?: pin?.provider ?: provider) + " · " + if (cached || quotaCached) "—" else quota?.value() ?: "—", 11f))
+        annotations.forEach { text.addContent(line(it, 10f)) }
         val status = when {
             snapshot == null -> "等待用量"
             cached -> "离线缓存"

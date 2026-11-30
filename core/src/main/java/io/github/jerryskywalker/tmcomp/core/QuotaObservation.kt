@@ -13,6 +13,16 @@ data class QuotaObservation(
     val resetAt: Long? = null,
     val increasesWithUsage: Boolean = false,
 ) {
+    fun resetObservedSince(previous: QuotaObservation): Boolean {
+        val oldBoundary = previous.resetAt ?: return false
+        val newBoundary = resetAt ?: return false
+        return unit == previous.unit && !increasesWithUsage && !previous.increasesWithUsage &&
+            previous.at < oldBoundary && at in oldBoundary until newBoundary && newBoundary - oldBoundary > 1_000L
+    }
+
+    fun canPlotFrom(previous: QuotaObservation, maxGapMillis: Long): Boolean =
+        at - previous.at in 1..maxGapMillis && changeSince(previous) != null
+
     fun changeSince(previous: QuotaObservation): Double? {
         if (at <= previous.at || unit != previous.unit || increasesWithUsage != previous.increasesWithUsage ||
             allowance != null && previous.allowance != null && allowance != previous.allowance) return null
@@ -31,7 +41,7 @@ data class QuotaObservation(
 }
 
 fun Reading.observeQuota(now: Instant, zone: ZoneId = ZoneId.systemDefault()): QuotaObservation? {
-    if (stale || unlimited) return null
+    if (stale || unlimited || anonymousAccount) return null
     val observed = observedAt.asInstant() ?: return null
     if (observed > now.plusSeconds(60)) return null
     val reset = boundaryAt.asInstant()?.takeIf { boundaryKind == "reset" }

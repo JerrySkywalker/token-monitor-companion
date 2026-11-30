@@ -142,9 +142,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var collectorDisplay by remember { mutableStateOf(sync.storage.read<CollectorDisplay>(COLLECTOR_DISPLAY) ?: CollectorDisplay()) }
     var candleColors by remember { mutableStateOf(sync.storage.read<CandleColors>(CANDLE_COLORS) ?: CandleColors.GREEN_UP) }
     var watchPreset by remember { mutableStateOf(sync.storage.read<WatchDisplay>(WATCH_DISPLAY_PRESET_KEY) ?: WatchDisplay()) }
-    val dashboardScope = DashboardScope(Range.valueOf(range), collector)
-    val activityScope = dashboardScope.copy(range = activityRange ?: dashboardScope.range)
-    val interval = trendIntervals.forRange(dashboardScope.range)
+    val visibleCollector = collector?.takeIf { key -> state.snapshot?.collectors?.any { it.key == key } == true }
     val titleCache by sync.sessionTitles.collectAsState()
     val visibleTitles = titleCache?.takeIf { it.first == state.quotaScope && state.usageError == null }?.second.orEmpty()
     var deviceDays by remember(state.quotaScope) { mutableStateOf<Map<String, List<TrendDay>>>(emptyMap()) }
@@ -154,9 +152,18 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             it.copy(analytics = (it.analytics ?: UsageAnalytics()).copy(deviceDaily = deviceDays))
         }
     }
+    val selectedDate = activityDay.asUsageDay()
+    val dayResult = selectedDate?.let { relayPeriodView(detailsHub, snapshot, visibleCollector, RelayPeriod.DAY, it) }
+    val dayTotals = dayResult?.data?.takeIf {
+        it.sourceCount > 0 && it.completeSources == it.sourceCount && it.pagedSources > 0
+    }?.total
+    val dashboardScope = DashboardScope(if (selectedDate != null) Range.TODAY else Range.valueOf(range),
+        visibleCollector, selectedDate?.toString(), dayTotals)
+    val activityScope = dashboardScope.copy(range = if (selectedDate == null) activityRange ?: dashboardScope.range else Range.TODAY)
+    val interval = trendIntervals.forRange(dashboardScope.range)
     val needsDeviceHistory = tab == 0 || tab == 2
-    LaunchedEffect(collector, credentials?.origin, credentials?.secret, state.quotaScope, needsDeviceHistory) {
-        val key = collector?.takeIf { needsDeviceHistory } ?: return@LaunchedEffect
+    LaunchedEffect(visibleCollector, credentials?.origin, credentials?.secret, state.quotaScope, needsDeviceHistory) {
+        val key = visibleCollector?.takeIf { needsDeviceHistory } ?: return@LaunchedEffect
         val configured = credentials ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -184,7 +191,8 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     }
 
     fun setScope(value: DashboardScope) {
-        range = value.range.name
+        if (value.day == null) range = value.range.name
+        activityDay = value.day
         collector = value.device
     }
     fun showCard(card: OverviewCard, id: String?) {
@@ -240,7 +248,6 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         if (uri != null) scope.launch {
             try {
                 val code = readWatchQrImage(context.contentResolver, uri)
-                scanPurpose = WatchQrPurpose.HUB
                 watchCode = code
                 error = null
             } catch (cancelled: CancellationException) {
@@ -249,6 +256,13 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                 error = failure.message ?: "无法识别配对码"
             }
         }
+    }
+
+    fun pickWatchImage(purpose: WatchQrPurpose) {
+        error = null
+        scanPurpose = purpose
+        try { imageScanner.launch("image/*") }
+        catch (_: ActivityNotFoundException) { error = "此设备没有图片选择器" }
     }
 
     fun scanWatch(purpose: WatchQrPurpose = WatchQrPurpose.HUB) {
@@ -367,7 +381,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "server" -> "Hub 详情"
         "hubEdit" -> "编辑手机 Hub"
         "hubProfiles" -> "Hub 配置"
-        "relayExtras" -> "共享设置与扩展"
+        "relayExtras" -> "共享设置"
         "watchHub" -> "手表 Hub 直连设置"
         "quotaDetail" -> "账户额度明细"
         "subscriptionEdit" -> "订阅资料"
@@ -398,7 +412,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         Text("编辑总览")
                     }
                 }
-                activityRoot && activityPanel != ActivityPanel.CALENDAR ->
+                activityRoot ->
                     ActivityDevicePicker(snapshot, activityScope.device) { collector = it }
                 credentials != null && screen.isEmpty() && tab == 1 && limitKind != "subscriptions" -> {
                     val canSort = remember(snapshot, limitKind) { snapshot.quotaOrder(limitKind, emptyList()).size > 1 }
@@ -503,9 +517,9 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             save = ::writeSubscription, remove = { writeSubscription(null) })
                     }
                     "quotaDetail" -> QuotaDetail(snapshot.quotaOrder(limitKind, emptyList()).firstOrNull { it.sortId == quotaAccountId },
-                        state.quotaScope, snapshot?.retrievedAt)
+                        state.quotaScope, snapshot)
                     "activityTool" -> {
-                        Text(activityScope.range.label, style = MaterialTheme.typography.titleMedium)
+                        Text(activityScope.timeLabel, style = MaterialTheme.typography.titleMedium)
                         snapshot?.let { data ->
                             val usage = data.period(activityScope)
                             tools(data, usage).firstOrNull { it.id == toolId }?.let {
@@ -562,7 +576,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                 onProfiles = { screen = "hubProfiles" }, onExtras = { screen = "relayExtras" })
                         }
                     }
-                    "relayExtras" -> detailsHub?.let { RelayExtras(it, snapshot?.relay) }
+                    "relayExtras" -> detailsHub?.let { RelaySharedSettings(it, snapshot?.relay) }
                     "hubProfiles" -> {
                         SettingsHeading("已保存的 Hub")
                         profiles.forEach { profile ->
@@ -636,10 +650,9 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                     "wear", "watch" -> {
                         if (screen == "wear") {
                             WearPairingEntry(busy, state.wearAvailable == false,
-                                onScan = { scanWatch() }, onImage = {
-                                    try { imageScanner.launch("image/*") }
-                                    catch (_: ActivityNotFoundException) { error = "此设备没有图片选择器" }
-                                }, onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) })
+                                onScan = { scanWatch() }, onImage = { pickWatchImage(WatchQrPurpose.HUB) },
+                                onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) },
+                                onPhoneLanImage = { pickWatchImage(WatchQrPurpose.PHONE) })
                             if (lanPeers.isNotEmpty()) {
                                 SettingsHeading("局域网手表")
                                 SettingsGroup {
@@ -702,6 +715,9 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             })
                             if (snapshot != null) {
                                 if (layout.isEmpty()) Text("总览没有可见卡片。可从编辑总览添加。")
+                                if (dashboardScope.day != null && period == null) {
+                                    Text(if (dayResult?.loading == true) "正在读取所选日期" else "所选日期暂无用量上报")
+                                }
                                 layout.forEach { LedgerCard(it, snapshot, dashboardScope, trendStyle, interval, favorites, favoriteDisplay, candleColors, overviewLayout,
                                     { screen = "favorites" }, ::showCard) }
                             }
@@ -715,13 +731,21 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             onAccount = { id -> quotaAccountId = id; screen = "quotaDetail" }) { limitKind = it }
                         2 -> {
                             ActivityPanels(activityPanel) { activityPanel = it }
+                            if (activityPanel in setOf(ActivityPanel.SESSIONS, ActivityPanel.PROJECTS)) {
+                                UsageDatePicker(snapshot, activityDay) { chosen ->
+                                    activityDay = chosen
+                                    activityRange = null
+                                }
+                            }
                             when (activityPanel) {
-                                ActivityPanel.CALENDAR -> ContributionScreen(snapshot) { day ->
+                                ActivityPanel.CALENDAR -> ContributionScreen(snapshot, activityScope.device, selected = activityDay,
+                                    selectedTotals = dayTotals, onSelect = { activityDay = it; activityRange = null }) { day ->
                                     activityDay = day
+                                    activityRange = null
                                     activityPanel = ActivityPanel.SESSIONS
                                 }
                                 ActivityPanel.SESSIONS -> SessionsScreen(snapshot, activityScope.device, visibleTitles, detailsHub, activityScope.range, activityDay,
-                                    showTitles = state.usageError == null)
+                                    showTitles = state.usageError == null, selectedResult = dayResult)
                                 ActivityPanel.MODELS -> {
                                     ScopePicker(snapshot, dashboardScope, { next ->
                                         activityRange = null
@@ -729,12 +753,15 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                     }, pinnedRanges)
                                     ModelsScreen(snapshot, dashboardScope)
                                 }
-                                ActivityPanel.PROJECTS -> ProjectsScreen(snapshot, activityScope.device, detailsHub, activityScope.range, activityDay)
+                                ActivityPanel.PROJECTS -> ProjectsScreen(snapshot, activityScope.device, detailsHub, activityScope.range, activityDay, dayResult)
                                 ActivityPanel.TREND -> ActivityScreen(snapshot, activityScope, pinnedRanges, trendStyle,
                             trendIntervals.forRange(activityScope.range), candleColors,
                             onScope = { next ->
                                 activityRange = next.range.takeIf { it.rollingHours > 0 }
-                                if (activityRange == null) setScope(next) else collector = next.device
+                                if (activityRange == null) setScope(next) else {
+                                    activityDay = null
+                                    collector = next.device
+                                }
                             }, onStyle = { next ->
                                 trendStyle = next
                                 sync.storage.write(TREND_STYLE_KEY, next)

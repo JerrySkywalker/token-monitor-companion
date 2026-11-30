@@ -14,9 +14,9 @@ import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class QuotaHistoryView(val points: List<QuotaObservation>, val days: Map<String, Double>)
+internal data class QuotaHistoryView(val points: List<QuotaObservation>, val days: Map<String, Double>, val resets: Map<String, Int>)
 
-internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota-history.sqlite", null, 1) {
+internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota-history.sqlite", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
             CREATE TABLE observations (scope TEXT NOT NULL, reading_id TEXT NOT NULL, at INTEGER NOT NULL,
@@ -29,9 +29,20 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
         """.trimIndent())
         db.execSQL("CREATE INDEX observations_by_day ON observations(day)")
         db.execSQL("CREATE INDEX daily_by_day ON daily(day)")
+        createResetTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createResetTable(db)
+    }
+
+    private fun createResetTable(db: SQLiteDatabase) {
+        db.execSQL("""
+            CREATE TABLE daily_resets (scope TEXT NOT NULL, reading_id TEXT NOT NULL, day TEXT NOT NULL,
+                count INTEGER NOT NULL, PRIMARY KEY (scope, reading_id, day)) WITHOUT ROWID
+        """.trimIndent())
+        db.execSQL("CREATE INDEX daily_resets_by_day ON daily_resets(day)")
+    }
 
     suspend fun record(scope: String, snapshot: Snapshot) = withContext(Dispatchers.IO) {
         val now = Instant.parse(snapshot.retrievedAt)
@@ -61,6 +72,12 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
                     put("deadline", point.resetAt)
                     put("spend", point.increasesWithUsage)
                 })
+                if (previous != null && point.resetObservedSince(previous)) {
+                    db.execSQL("""
+                        INSERT INTO daily_resets (scope, reading_id, day, count) VALUES (?, ?, ?, 1)
+                        ON CONFLICT (scope, reading_id, day) DO UPDATE SET count = count + 1
+                    """.trimIndent(), arrayOf(scope, reading.id, point.day))
+                }
                 if (previous?.day == point.day) point.changeSince(previous)?.let { delta ->
                     db.execSQL("""
                         INSERT INTO daily (scope, reading_id, day, unit, used) VALUES (?, ?, ?, ?, ?)
@@ -70,6 +87,7 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
             }
             db.delete("observations", "day < ?", arrayOf(detailCutoff))
             db.delete("daily", "day < ?", arrayOf(dailyCutoff))
+            db.delete("daily_resets", "day < ?", arrayOf(dailyCutoff))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -82,11 +100,16 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
             arrayOf(scope, window)).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.observation()) } }
             .asReversed()
         val unit = points.lastOrNull()?.unit.orEmpty()
-        val days = db.rawQuery("SELECT day, used FROM daily WHERE scope=? AND reading_id=? AND unit=? AND day>=?",
+        val observedDays = db.rawQuery("SELECT day, used FROM daily WHERE scope=? AND reading_id=? AND unit=? AND day>=?",
             arrayOf(scope, window, unit, today.minusDays(days.coerceIn(1, 365).toLong() - 1).toString())).use { cursor ->
             buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getDouble(1)) }
         }
-        QuotaHistoryView(points, days)
+        val cutoff = today.minusDays(days.coerceIn(1, 365).toLong() - 1).toString()
+        val resets = db.rawQuery("SELECT day, count FROM daily_resets WHERE scope=? AND reading_id=? AND day>=?",
+            arrayOf(scope, window, cutoff)).use { cursor ->
+            buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getInt(1)) }
+        }
+        QuotaHistoryView(points, observedDays, resets)
     }
 
     suspend fun clear(scope: String) = withContext(Dispatchers.IO) {
@@ -95,6 +118,7 @@ internal class QuotaHistory(context: Context) : SQLiteOpenHelper(context, "quota
         try {
             db.delete("observations", "scope = ?", arrayOf(scope))
             db.delete("daily", "scope = ?", arrayOf(scope))
+            db.delete("daily_resets", "scope = ?", arrayOf(scope))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

@@ -28,7 +28,17 @@ data class Throughput(val output: Long, val durationMs: Long) {
 }
 
 @Serializable
-data class UsageEntry(val key: String, val label: String, val tokens: Long, val costUsd: Double? = null)
+data class UsageEntry(val key: String, val label: String, val tokens: Long, val costUsd: Double? = null,
+    val cacheRead: Long? = null, val cacheWrite: Long? = null, val output: Long? = null,
+    val unclassified: Long? = null, val unpriced: Long? = null)
+
+fun mergeUsageEntries(rows: List<UsageEntry>): List<UsageEntry> = rows.groupBy { it.key }.values.map { members ->
+    fun total(value: (UsageEntry) -> Long?) = members.mapNotNull(value).takeIf { it.size == members.size }?.sum()
+    members.first().copy(tokens = members.sumOf { it.tokens },
+        costUsd = members.mapNotNull { it.costUsd }.takeIf { it.size == members.size }?.sum(),
+        cacheRead = total { it.cacheRead }, cacheWrite = total { it.cacheWrite }, output = total { it.output },
+        unclassified = total { it.unclassified }, unpriced = total { it.unpriced })
+}.sortedByDescending { it.tokens }
 
 @Serializable
 data class TrendDay(val date: String, val tokens: Long? = null, val costUsd: Double? = null,
@@ -54,7 +64,17 @@ data class Collector(
     val stale: Boolean = false,
     val os: String? = null,
     val health: List<ToolHealth> = emptyList(),
+    val quotaReadings: List<Reading> = emptyList(),
+    val quotaSources: List<ToolSource> = emptyList(),
+    val agentVersion: String? = null,
+    val agentRuntime: String? = null,
+    val platform: String? = null,
+    val clientStatus: Map<String, String> = emptyMap(),
+    val wslStatus: WslCollectorStatus? = null,
 )
+
+@Serializable
+data class WslCollectorStatus(val state: String, val detected: List<String>, val withData: List<String>)
 
 @Serializable
 data class Reading(
@@ -86,6 +106,8 @@ data class Reading(
     val plan: String? = null,
     val region: String? = null,
     val balance: BalanceDetails? = null,
+    val resetDescription: String? = null,
+    val anonymousAccount: Boolean = false,
 ) {
     val toolKey: String get() = providerId ?: provider
     val shortWindow: Boolean get() = windowKind == "session" || (windowMinutes ?: Long.MAX_VALUE) < 1440
@@ -102,6 +124,17 @@ data class BalanceDetails(
     val gift: Double? = null,
     val requestCount: Long? = null,
     val trackingSince: String? = null,
+    val monthSinceTracking: Boolean? = null,
+    val quotaGroup: String? = null,
+    val planStatus: String? = null,
+    val planUsed: Double? = null,
+    val planLimit: Double? = null,
+    val planPercent: Double? = null,
+    val todayUsageDate: String? = null,
+    val latestModelUsageDate: String? = null,
+    val todayUsageBasis: String? = null,
+    val snapshotDate: String? = null,
+    val todayTokenTotal: Long? = null,
 )
 
 @Serializable
@@ -109,6 +142,40 @@ data class ToolSource(
     val id: String, val label: String, val accountId: String, val status: String,
     val source: String? = null, val observedAt: String? = null,
     val accountRank: Int? = null, val sharedAccountLabel: String? = null,
+    val resetCredits: ResetCredits? = null,
+    val sourceDeviceKey: String? = null,
+    val sourceDetail: String? = null,
+    val actionRequired: String? = null,
+    val workspaceKind: String? = null,
+    val adapterId: String? = null,
+    val usageSummary: ProviderUsageSummary? = null,
+    val stale: Boolean = false,
+)
+
+@Serializable
+data class ProviderUsageSummary(val period: String?, val metrics: Map<String, Double>)
+
+@Serializable
+data class ResetCredits(
+    val availableCount: Long? = null,
+    val nextExpiresAt: String? = null,
+    val expirations: List<String> = emptyList(),
+    val grants: List<ResetGrant> = emptyList(),
+) {
+    val nextExpiry: String? get() = nextExpiresAt ?: expirations.firstOrNull()
+}
+
+@Serializable
+data class ResetGrant(
+    val label: String? = null,
+    val resetsLeft: Long? = null,
+    val resetsTotal: Long? = null,
+    val startsAt: String? = null,
+    val endsAt: String? = null,
+    val clears: List<String> = emptyList(),
+    val usableNow: Boolean? = null,
+    val useRequiresLimit: Boolean? = null,
+    val paused: Boolean? = null,
 )
 
 @Serializable
@@ -132,6 +199,7 @@ data class Snapshot(
     val analytics: UsageAnalytics? = null,
     val accountPresentation: AccountPresentation? = null,
     val relay: RelayCatalog? = null,
+    val modelPresentation: RelayModelPresentation? = null,
 ) {
     fun forWatch(pin: String?, keepTrends: Boolean = false): Snapshot {
         val sorted = readings.sortedWith(compareBy({ it.stale }, { it.remainingPercent ?: 101.0 }))
@@ -142,11 +210,19 @@ data class Snapshot(
             analytics = null,
             relay = null,
             accountPresentation = null,
-            toolSources = emptyList(),
+            modelPresentation = null,
+            toolSources = toolSources.filter { it.id in setOf("codex", "claude") }.take(76).map { source ->
+                ToolSource(source.id, source.label, source.accountId, source.status, observedAt = source.observedAt,
+                    sharedAccountLabel = source.sharedAccountLabel, resetCredits = source.resetCredits?.copy(
+                        expirations = emptyList(), grants = emptyList(), nextExpiresAt = source.resetCredits.nextExpiry),
+                    stale = source.stale)
+            },
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
             historyCheckedAt = historyCheckedAt.takeIf { keepTrends },
             subscriptionsUpdatedAt = null,
-            collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList()) },
+            collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList(),
+                quotaReadings = emptyList(), quotaSources = emptyList(), agentVersion = null, agentRuntime = null,
+                platform = null, clientStatus = emptyMap(), wslStatus = null) },
             readings = (listOfNotNull(readings.find { it.id == pin }) +
                 sorted.filter { it.kind == "quota" }.take(64) +
                 sorted.filter { it.kind == "balance" }.take(12)).distinctBy { it.id }
@@ -193,6 +269,8 @@ data class WatchDisplay(
     val quotaOrders: Map<WatchQuotaCategory, List<String>> = emptyMap(),
     val trend: WatchTrendSettings = WatchTrendSettings(),
     val oled: Boolean = false,
+    val tileResetTime: Boolean = false,
+    val tileResetCredits: Boolean = false,
 )
 
 @Serializable

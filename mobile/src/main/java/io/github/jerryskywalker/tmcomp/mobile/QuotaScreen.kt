@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -15,11 +17,30 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.jerryskywalker.tmcomp.core.Reading
+import io.github.jerryskywalker.tmcomp.core.boundaryCountdown
+import io.github.jerryskywalker.tmcomp.core.boundaryLabel
+import io.github.jerryskywalker.tmcomp.core.countLabel
 import io.github.jerryskywalker.tmcomp.core.Snapshot
 import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.displayNumber
 import io.github.jerryskywalker.tmcomp.core.locallyStale
 import io.github.jerryskywalker.tmcomp.core.value
+import java.time.Instant
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun quotaClock(): State<Instant> = produceState(Instant.now()) {
+    while (true) {
+        value = Instant.now()
+        delay(1_000)
+    }
+}
+
+internal fun quotaActionLabel(action: String?) = when (action) {
+    "accountVerification" -> "请在 Antigravity 完成账号验证，然后刷新额度。"
+    "appSessionEncrypted" -> "本机客户端会话已加密，采集器暂时无法读取。"
+    else -> null
+}
 
 internal const val QUOTA_LAYOUT_KEY = "quota_layout_v1"
 internal const val QUOTA_ORDER_KEY = "quota_order_v1"
@@ -57,7 +78,8 @@ internal fun QuotaScreen(snapshot: Snapshot?, stale: Boolean, kind: String, layo
         "spend" -> "Hub 暂未上报按量支出"
         else -> "Hub 暂未上报额度"
     })
-    accounts.forEach { account -> QuotaAccountCard(account, snapshot.freshnessMs, stale, layout) { onAccount(account.sortId) } }
+    val now = quotaClock().value
+    accounts.forEach { account -> QuotaAccountCard(account, snapshot.freshnessMs, stale, layout, now) { onAccount(account.sortId) } }
 }
 
 internal fun Snapshot?.quotaOrder(kind: String, order: List<String>): List<QuotaAccount> {
@@ -71,6 +93,7 @@ internal fun Snapshot?.quotaOrder(kind: String, order: List<String>): List<Quota
 @Composable
 internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: Boolean,
     layout: QuotaLayout = QuotaLayout.STANDARD,
+    now: Instant = Instant.now(),
     onOpen: (() -> Unit)? = null,
 ) {
     val dense = layout == QuotaLayout.COMPACT
@@ -129,6 +152,14 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
                 if (onOpen != null) Text("›", style = typography.titleMedium, color = secondary)
             }
 
+            val credits = account.source?.resetCredits
+            if (account.providerId == "codex" || credits != null) {
+                val expiry = credits?.nextExpiry?.let { "最近到期 " + displayClock(it) }
+                val old = account.source?.let { it.stale || locallyStale(it.observedAt, freshnessMs) } == true
+                Text(listOfNotNull(credits.countLabel(), expiry, "缓存".takeIf { (stale || old) && credits != null }).joinToString(" · "),
+                    color = secondary, style = typography.labelMedium)
+            }
+            quotaActionLabel(account.source?.actionRequired)?.let { Text(it, style = typography.bodySmall) }
             if (sections.isEmpty()) {
                 val message = when (account.source?.status) {
                     "unauthorized" -> "额度需要授权"
@@ -156,13 +187,13 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
                                 if (canPair && row.size == 2) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 7.dp)) {
                                         row.forEach {
-                                            QuotaWindow(it, color, freshnessMs, stale, source,
+                                            QuotaWindow(it, color, freshnessMs, stale, now, source,
                                                 Modifier.weight(1f), dense, paired = true)
                                         }
                                     }
                                 } else {
                                     row.forEach {
-                                        QuotaWindow(it, color, freshnessMs, stale, source, Modifier.fillMaxWidth(),
+                                        QuotaWindow(it, color, freshnessMs, stale, now, source, Modifier.fillMaxWidth(),
                                             dense, inlineMetadata = dense && canPair)
                                     }
                                 }
@@ -178,7 +209,7 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale: Boolean,
+private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale: Boolean, now: Instant,
     accountSource: String?, modifier: Modifier, dense: Boolean, paired: Boolean = false, inlineMetadata: Boolean = false,
 ) {
     val row = tile.reading
@@ -198,14 +229,8 @@ private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale:
     }
     val tint = if (cached) MaterialTheme.colorScheme.onSurfaceVariant else color
     val metadata = listOfNotNull(
-        row.boundaryAt?.let {
-            val action = when (row.boundaryKind) {
-                "expiry" -> "到期 "
-                "mixed" -> "重置／到期 "
-                else -> "重置 "
-            }
-            action + displayClock(it)
-        },
+        row.boundaryCountdown(now),
+        row.boundaryAt?.let { row.boundaryLabel() + " " + displayClock(it) },
         row.productId,
         row.source?.takeUnless { it == accountSource }?.let(::sourceLabel),
         "缓存".takeIf { cached },

@@ -20,9 +20,9 @@ Token Monitor Companion is an open-source client for your existing Token Monitor
 
 - **Overview and widgets.** Add, remove, and drag cards in the overview. Pin up to four time filters. Select watched quotas by tool, account, and limit window, then choose remaining or used values with bars or text. Glance home-screen widgets use the same preferences.
 - **Quotas and subscriptions.** See remaining quota and daily changes across 14, 30, or 90 days. Add or edit shared subscription and top-up records on compatible Hubs. Account cards can use shared Hub labels and order.
-- **Activity and devices.** Inspect the contribution calendar, session summaries, model and project rankings, and stacked historical trends. Open a device to scope usage or inspect collector diagnostics.
+- **Activity and devices.** View a GitHub-style contribution heatmap or daily bars, with token and estimated-cost views. Pick yesterday or a calendar date to inspect its usage, session summaries, model and project rankings. Filter by reporting device or open its collector diagnostics.
 - **Currency and export.** Display estimated costs with a manually entered exchange rate. Export usage as CSV or JSON from Settings. The contribution calendar also has an Android home-screen widget.
-- **Watch dashboard.** Swipe through usage, grouped quotas, trends, and reporting devices. Open the dashboard from a Wear OS Tile. Preview and configure watch quota order, time range, chart interval and type, and OLED black from the phone.
+- **Watch dashboard.** Swipe through usage, grouped quotas, trends, days in the recent activity chart, and reporting devices. Open the dashboard from a Wear OS Tile, which can show a quota reset countdown and available reset credits. Preview and configure watch quota order, time range, chart interval and type, and OLED black from the phone.
 - **Appearance and cache.** Choose system, light, dark, or OLED black on Android. Choose which colors represent rising and falling candles on the phone and in the watch display preset. The last snapshot stays available when the Hub is temporarily unreachable.
 
 The overview and Activity tab share calendar filters. Intraday charts use observed increments between successful fetches. Longer ranges use the Hub's daily history. Display intervals change chart buckets while keeping the existing fetch schedule. Quota history builds up on the phone from successful readings, and days without comparable observations remain blank.
@@ -31,7 +31,7 @@ The overview and Activity tab share calendar filters. Intraday charts use observ
 
 Open **Settings → Token Monitor Hub → Hub details** to inspect the relay type and published detail counts, manage encrypted Hub profiles or open shared settings. Android can read the official Node Hub and Cloudflare Worker. Choose **Worker public stats** to open an explicitly public Worker without sending credentials.
 
-Open **Activity → Sessions** for date, device, and tool filters. When the relay publishes daily detail pages, the app fills in sessions omitted from the overview snapshot. Projects can also retrieve paged lifetime rollups. Coverage labels identify devices that supplied complete details. On an AoXIUy Node Hub with online conversations enabled, open a supported Codex or Antigravity session and choose **View online conversation**. An online collector must have the transcript available. Shared settings and AoXIUy read-only reports, account pools, and approvals are accessible through Hub details.
+Open **Activity → Sessions** for date, device, and tool filters. When an official relay publishes daily detail pages, the app fills in sessions omitted from its summary. Projects can retrieve paged lifetime rollups. Coverage labels identify the supplying devices. Official shared settings are available from Hub details.
 
 The Wear OS settings can also read a valid pairing code from an image. The phone sends the configuration over encrypted local Wi-Fi and shows confirmation after the watch verifies the Hub.
 

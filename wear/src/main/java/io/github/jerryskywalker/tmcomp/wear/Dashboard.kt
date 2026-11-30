@@ -3,6 +3,7 @@ package io.github.jerryskywalker.tmcomp.wear
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -17,6 +18,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -27,6 +29,8 @@ import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import io.github.jerryskywalker.tmcomp.core.*
 import java.time.Instant
+import java.time.LocalDate
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val track = Color(0xff293445)
@@ -43,16 +47,6 @@ private fun fresh(row: Reading, budget: Long, now: Instant): Boolean {
     val boundary = row.boundaryAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
     return !row.stale && !locallyStale(row.observedAt, budget) && (boundary == null || now.isBefore(boundary))
 }
-private fun countdown(at: String?, now: Instant): String {
-    val reset = at?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: return "重置未知"
-    val minutes = ((reset.epochSecond - now.epochSecond) / 60).coerceAtLeast(0)
-    return when {
-        minutes < 60 -> "$minutes 分后"
-        minutes < 1440 -> (minutes / 60).toString() + " 小时 " + minutes % 60 + " 分"
-        else -> (minutes / 1440).toString() + " 天 " + minutes % 1440 / 60 + " 小时"
-    }
-}
-
 @Composable
 internal fun StopWatchDashboard(
     data: Snapshot, config: WatchConfig?, status: String, ringChoice: String?, opensSettings: () -> Unit, refresh: () -> Unit,
@@ -63,7 +57,12 @@ internal fun StopWatchDashboard(
     var quota by rememberSaveable { mutableIntStateOf(0) }
     var cycle by rememberSaveable { mutableStateOf(false) }
     val display = config?.display ?: WatchDisplay()
-    val now = Instant.now()
+    val now by produceState(Instant.now()) {
+        while (true) {
+            value = Instant.now()
+            delay(1_000)
+        }
+    }
     val waitingForPhone = status == "等待手机连接"
     val cached = data.stale || locallyStale(data.upstreamAt, data.freshnessMs) ||
         config?.paused == true || waitingForPhone || status.contains("失败") || status.contains("不可达") || status.contains("缓存")
@@ -111,8 +110,19 @@ internal fun StopWatchDashboard(
                             }
                             val category = WatchQuotaCategory.entries[quota]
                             val groups = watchQuotaGroups(data.readings, category, display.quotaOrders[category].orEmpty())
-                            if (groups.isEmpty()) Text("暂无读数", fontSize = 11.sp, color = muted)
-                            groups.forEach { group -> WatchProviderQuota(group, data.freshnessMs, cached, now, display.oled) }
+                            val sources = data.toolSources.associateBy { it.id to it.accountId }
+                            val withoutWindows = if (category == WatchQuotaCategory.SHORT) {
+                                val accountsWithWindows = data.readings.filter { it.kind == "quota" }.map { it.toolKey to it.accountId }.toSet()
+                                sources.values.filter { (it.id == "codex" || it.resetCredits != null) &&
+                                    (it.id to it.accountId) !in accountsWithWindows }
+                            } else emptyList()
+                            if (groups.isEmpty() && withoutWindows.isEmpty()) Text("暂无读数", fontSize = 11.sp, color = muted)
+                            groups.forEach { group -> WatchProviderQuota(group, sources, data.freshnessMs, cached, now, display.oled) }
+                            withoutWindows.forEach { source ->
+                                Text(listOfNotNull(source.label, source.sharedAccountLabel).joinToString(" · "),
+                                    color = hue(source.id), fontSize = 11.sp)
+                                WatchResetCredits(source.resetCredits, cached || source.stale)
+                            }
                         }
                         2 -> WatchTrend(data, display.trend, if (config?.mode == Mode.DIRECT) config.refreshMinutes * 2 else 20)
                         3 -> WatchRecentActivity(data)
@@ -173,7 +183,8 @@ private fun WatchOverview(data: Snapshot) {
 }
 
 @Composable
-private fun WatchProviderQuota(group: WatchQuotaGroup, freshness: Long, cached: Boolean, now: Instant, oled: Boolean) {
+private fun WatchProviderQuota(group: WatchQuotaGroup, sources: Map<Pair<String, String>, ToolSource>,
+    freshness: Long, cached: Boolean, now: Instant, oled: Boolean) {
     Column(Modifier.fillMaxWidth().padding(bottom = 3.dp)
         .background(if (oled) Color(0xff121212) else panel, RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -182,9 +193,19 @@ private fun WatchProviderQuota(group: WatchQuotaGroup, freshness: Long, cached: 
         group.accounts.forEachIndexed { index, account ->
             val label = account.label ?: if (group.accounts.size > 1) "账号 ${index + 1}" else null
             label?.let { Text(it, color = muted, fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1) }
+            val source = account.windows.first().accountId?.let { sources[group.id to it] }
+            if (account.windows.any { it.kind == "quota" } && (group.id == "codex" || source?.resetCredits != null)) {
+                WatchResetCredits(source?.resetCredits, cached || source?.let { it.stale || locallyStale(it.observedAt, freshness) } == true)
+            }
             account.windows.forEach { row -> WatchQuotaWindow(row, cached || !fresh(row, freshness, now), now) }
         }
     }
+}
+
+@Composable
+private fun WatchResetCredits(credits: ResetCredits?, cached: Boolean) {
+    Text(credits.countLabel() + if (cached && credits != null) " · 缓存" else "", color = muted, fontSize = 10.sp)
+    credits?.nextExpiry?.let { Text("最近到期 " + displayClock(it), color = muted, fontSize = 9.sp) }
 }
 
 @Composable
@@ -193,8 +214,10 @@ private fun WatchQuotaWindow(row: Reading, stale: Boolean, now: Instant) {
         WatchRow(row.label,
             if (row.kind == "balance" || row.unlimited) row.value()
             else row.remainingPercent?.let { displayNumber(it) + "%" } ?: "—", hue(row.toolKey))
-        Text(if (stale) "缓存" else countdown(row.boundaryAt, now),
-            color = if (stale) warning else muted, fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val boundary = row.boundaryCountdown(now)
+        val status = listOfNotNull(boundary, "缓存".takeIf { stale }).joinToString(" · ")
+            .ifEmpty { "${row.boundaryLabel()}时间未上报" }
+        Text(status, color = if (stale) warning else muted, fontSize = 9.sp, lineHeight = 11.sp)
         Canvas(Modifier.fillMaxWidth().height(2.dp)) {
             drawRect(track)
             if (!stale && row.kind == "quota") drawRect(hue(row.toolKey),
@@ -276,24 +299,48 @@ private fun WatchRow(name: String, value: String, color: Color = bright) {
 
 @Composable
 private fun WatchRecentActivity(data: Snapshot) {
-    val rows = data.daysFor(Range.LAST_7)
-    val counts = calendarCounts(rows, java.time.LocalDate.now())
+    val today = LocalDate.now()
+    var month by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(today.toString()) }
+    val range = if (month) Range.LAST_30 else Range.LAST_7
+    val rows = data.daysFor(range, today)
+    val index = rows.indexOfFirst { it.date == selected }.takeIf { it >= 0 } ?: rows.lastIndex
+    val date = rows[index]
+    val counts = calendarCounts(rows, today)
     val values = rows.map { it.tokens }
     val peak = values.filterNotNull().maxOrNull()?.coerceAtLeast(1) ?: 1
-    WatchRow("近 7 天", displayCompactTokens(values.filterNotNull().takeIf { it.isNotEmpty() }?.sum()))
-    WatchRow("活跃天数", "${counts.active} / 7")
-    WatchRow("最长连续", "${counts.longestStreak} 天")
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+        listOf(false to "近 7 天", true to "近 30 天").forEach { (wide, label) ->
+            Text(label, Modifier.clickable {
+                month = wide
+                if (!wide && index < rows.size - 7) selected = today.toString()
+            }.padding(4.dp), fontSize = 11.sp, color = if (month == wide) bright else muted)
+        }
+    }
+    WatchRow("合计 Tokens", displayCompactTokens(values.filterNotNull().takeIf { it.isNotEmpty() }?.sum()))
     Canvas(Modifier.fillMaxWidth().height(30.dp)
-        .semantics { contentDescription = "最近七天活动，${counts.known} 天有记录" }) {
+        .semantics { contentDescription = "${range.label}活动，${counts.known} 天有记录" }
+        .pointerInput(rows) {
+            detectTapGestures { point -> rows.getOrNull((point.x * rows.size / size.width).toInt())?.let { selected = it.date } }
+        }) {
         val cell = size.width / values.size
         values.forEachIndexed { i, tokens ->
             val bar = when (tokens) {
                 null, 0L -> 2.dp.toPx()
                 else -> (size.height * tokens.toFloat() / peak).coerceAtLeast(2.dp.toPx())
             }
-            drawRect(if (tokens == null) track else Color(0xff51c79f), Offset(i * cell, size.height - bar),
+            val color = when { i == index -> bright; tokens == null -> track; else -> Color(0xff51c79f) }
+            drawRect(color, Offset(i * cell, size.height - bar),
                 Size(cell * .7f, bar))
         }
     }
-    if (counts.known == 0) Text("暂无历史读数", fontSize = 10.sp, color = muted)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically) {
+        Text("‹", Modifier.clickable(enabled = index > 0) { selected = rows[index - 1].date }
+            .semantics { contentDescription = "前一天" }.padding(5.dp), color = muted)
+        Text(date.date.drop(5), fontSize = 11.sp, color = bright)
+        Text("›", Modifier.clickable(enabled = index < rows.lastIndex) { selected = rows[index + 1].date }
+            .semantics { contentDescription = "后一天" }.padding(5.dp), color = muted)
+    }
+    WatchRow("当日 Tokens", date.tokens?.let(::displayCompactTokens) ?: "缺少上报")
+    WatchRow("活跃天数", "${counts.active} / ${rows.size}")
 }

@@ -1,8 +1,12 @@
 # 本地验收记录
 
-## v0.8.0 Relay 数据与在线会话
+## v0.9.1 至 v0.11.0 官方 Relay、额度历史和任意日期
 
-[本轮脱敏验收记录](ACCEPTANCE-v0.8.0.md)包含双端 APK 检查、官方 Node 与 Worker、AoXIUy 扩展及 Android/Wear OS 模拟器验收结果。
+[本轮脱敏验收记录](ACCEPTANCE-v0.11.0.md)涵盖两端正式签名 APK、官方 Node 和 Worker、局域网手机同步、额度重置与小组件、日期联动及贡献图。
+
+## v0.8.0 官方 Relay 数据
+
+[官方 Relay 的历史验收记录](ACCEPTANCE-v0.8.0.md)包含两端 APK 检查及 Node 与 Worker 的模拟器验收结果。
 
 ## v0.7.0 成本、导出与移动展示
 

@@ -43,6 +43,8 @@ internal fun WatchDisplayEditor(initial: WatchDisplay, readings: List<Reading>, 
             Text("手表 OLED 纯黑", Modifier.weight(1f))
             Switch(display.oled, { display = display.copy(oled = it) })
         }
+        QuotaPreference("手表 Tile 显示重置倒计时", display.tileResetTime) { display = display.copy(tileResetTime = it) }
+        QuotaPreference("手表 Tile 显示可用重置次数", display.tileResetCredits) { display = display.copy(tileResetCredits = it) }
         ChoiceSetting("默认趋势范围", trend.range, ranges, { it.label }) {
             display = display.copy(trend = trend.copy(range = it))
             previewTab = true

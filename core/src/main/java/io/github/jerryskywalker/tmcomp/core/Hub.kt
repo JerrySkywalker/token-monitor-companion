@@ -129,7 +129,11 @@ class Hub(private val connection: HubConnection) {
         } catch (_: Exception) {
             previous?.accountPresentation
         }
+        val modelPresentation = if (includeAnalytics && !connection.publicStats) {
+            sharedModelPresentation(stats.syncSettingsRevisions, previous?.modelPresentation)
+        } else null
         val next = projectHub(stats, history, now, previous?.history.orEmpty(), days, previous?.analytics, includeAnalytics, settings)
+            .copy(modelPresentation = modelPresentation)
         if (extendedTrends) next.copy(
             trendSamples = captureTrend(next, previous?.trendSamples.orEmpty(), now),
             historyCheckedAt = if (fetchHistory) now.toString() else previous?.historyCheckedAt,

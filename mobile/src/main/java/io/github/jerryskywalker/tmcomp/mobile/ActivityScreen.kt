@@ -41,10 +41,11 @@ internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: 
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                common.forEach { range -> FilterChip(scope.range == range, { onScope(scope.copy(range = range)) }, { Text(range.label) }) }
+                common.forEach { range -> FilterChip(scope.day == null && scope.range == range, { onScope(scope.copy(range = range, day = null, dayTotals = null)) }, { Text(range.label) }) }
             }
-            CompactChoice(if (scope.range in common) "更多时间" else scope.range.label, extra, { it.label }) { onScope(scope.copy(range = it)) }
+            CompactChoice(if (scope.range in common || scope.day != null) "更多时间" else scope.range.label, extra, { it.label }) { onScope(scope.copy(range = it, day = null, dayTotals = null)) }
         }
+        UsageDatePicker(snapshot, scope.day) { onScope(scope.copy(day = it, dayTotals = null)) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             CompactChoice(style.label, TrendStyle.entries, { it.label }, onStyle)
             CompactChoice(if (cost) "预估成本" else "Tokens", listOf(false, true), { if (it) "预估成本" else "Tokens" }) { cost = it }
@@ -52,7 +53,7 @@ internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: 
         }
     }
     snapshot?.let { source ->
-        val loadRange = scope.range.takeIf { it in setOf(Range.WEEK, Range.LAST_7, Range.LAST_30, Range.MONTH) }
+        val loadRange = scope.range.takeIf { scope.day == null && it in setOf(Range.WEEK, Range.LAST_7, Range.LAST_30, Range.MONTH) }
         val relay = loadRange?.let { relayPeriodView(hub, source, scope.device, it.relayPeriod()) }
         val detailed = relay?.data?.takeIf { it.completeSources == it.sourceCount && it.pagedSources > 0 }
         val data = remember(source, detailed, scope.device) {
@@ -70,6 +71,13 @@ internal fun ActivityScreen(snapshot: Snapshot?, scope: DashboardScope, pinned: 
         }
         val series = remember(data, scope, interval, now) { data.trend(scope, interval = interval, now = now) }
         TrendPlot(series, style, cost, candleColors = colors)
+        if (scope.day != null && series.points.none { it.tokens != null || it.cost != null }) {
+            Text("所选日期的日内采样不足，可查看日级汇总。", style = MaterialTheme.typography.bodySmall)
+        }
+        if (scope.day != null) {
+            LedgerLine("当天 Tokens", displayNumber(period?.tokens))
+            LedgerLine("当天预估成本", money(period?.costUsd))
+        }
         TextButton(onCalendar) { Text("按日查看会话与项目") }
         TrendBreakdown(data, scope)
         Text("工具分布 · Tokens", style = MaterialTheme.typography.titleMedium)

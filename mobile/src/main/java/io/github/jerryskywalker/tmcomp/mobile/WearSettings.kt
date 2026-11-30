@@ -23,7 +23,7 @@ import io.github.jerryskywalker.tmcomp.core.title
 
 @Composable
 internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean,
-    onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit) {
+    onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit, onPhoneLanImage: () -> Unit) {
     SettingsHeading("添加手表")
     SettingsGroup {
         SettingRow("扫描手表配对码", icon = R.drawable.settings_watch,
@@ -33,6 +33,8 @@ internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean,
         SettingsDivider()
         SettingRow("配对局域网手机同步", icon = R.drawable.settings_watch,
             summary = "同一 Wi‑Fi 下从手机 App 同步用量。", enabled = !busy, onClick = onPhoneLan)
+        SettingsDivider()
+        SettingRow("从图片配对手机同步", "选择仍有效的手机同步二维码", enabled = !busy, onClick = onPhoneLanImage)
     }
     if (dataLayerUnavailable) {
         Text("Wear OS 系统同步暂不可用。可使用局域网手机同步。", style = MaterialTheme.typography.bodySmall,

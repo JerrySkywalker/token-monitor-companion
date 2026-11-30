@@ -28,7 +28,14 @@ enum class OverviewCard(val title: String) {
 data class CardOption(val id: String, val visible: Boolean = true)
 
 @Serializable
-data class DashboardScope(val range: Range = Range.TODAY, val device: String? = null)
+data class DashboardScope(
+    val range: Range = Range.TODAY,
+    val device: String? = null,
+    val day: String? = null,
+    @kotlinx.serialization.Transient val dayTotals: Period? = null,
+) {
+    val timeLabel: String get() = day ?: range.label
+}
 
 internal const val OVERVIEW_LAYOUT_KEY = "overview_layout_v1"
 
@@ -53,6 +60,17 @@ internal fun migrateOverviewCards(saved: List<CardOption>): List<OverviewCard> {
 
 internal fun Snapshot.period(scope: DashboardScope): Period? {
     val device = scope.device?.let { key -> collectors.firstOrNull { it.key == key } ?: return null }
+    scope.day?.let { date ->
+        if (date.asUsageDay() == null) return null
+        scope.dayTotals?.let { return it }
+        val sources = relay?.sources.orEmpty().filter { scope.device == null || it.key == scope.device }
+        if (sources.isNotEmpty() && sources.all { it.day == date }) return device?.today ?: today
+        val row = calendarRows(scope.device)[date]
+        if (row != null && (row.tokens != null || row.costUsd != null || row.tools.isNotEmpty() || row.models.isNotEmpty())) {
+            return Period(tokens = row.tokens, costUsd = row.costUsd, tools = row.tools, models = row.models)
+        }
+        return null
+    }
     return when (scope.range) {
         Range.TODAY -> device?.today ?: today
         Range.WEEK -> if (device == null) week ?: observedPeriod(scope.range) else observedPeriod(scope.range, scope.device)
@@ -65,15 +83,11 @@ internal fun Snapshot.period(scope: DashboardScope): Period? {
 
 private fun Snapshot.observedPeriod(range: Range, device: String? = null): Period {
     val days = daysFor(range, device = device)
-    fun merge(entries: List<UsageEntry>) = entries.groupBy { it.key }.values.map { rows ->
-        rows.first().copy(tokens = rows.sumOf { it.tokens }, costUsd =
-            rows.mapNotNull { it.costUsd }.takeIf { it.size == rows.size }?.sum())
-    }.sortedByDescending { it.tokens }
     return Period(
         tokens = days.mapNotNull { it.tokens }.takeIf { it.isNotEmpty() }?.sum(),
         costUsd = days.mapNotNull { it.costUsd }.takeIf { it.isNotEmpty() }?.sum(),
-        tools = merge(days.flatMap { it.tools }),
-        models = merge(days.flatMap { it.models }),
+        tools = mergeUsageEntries(days.flatMap { it.tools }),
+        models = mergeUsageEntries(days.flatMap { it.models }),
     )
 }
 
@@ -128,7 +142,7 @@ internal fun cardLines(card: OverviewCard, snapshot: Snapshot, scope: DashboardS
         OverviewCard.CONTRIBUTIONS -> {
             val today = java.time.LocalDate.now()
             val first = today.minusDays(83).toString()
-            val counts = calendarCounts(snapshot.calendarRows().values.filter { it.date >= first }, today)
+            val counts = calendarCounts(snapshot.calendarRows(scope.device).values.filter { it.date >= first }, today)
             listOf("活跃天数" to counts.active.toString())
         }
         OverviewCard.SUMMARY -> listOf("Tokens" to displayNumber(period?.tokens), "预估成本" to formatMoney(period?.costUsd, currency))
@@ -143,32 +157,39 @@ internal fun cardLines(card: OverviewCard, snapshot: Snapshot, scope: DashboardS
 }
 
 @Composable
+internal fun UsageDevicePicker(snapshot: Snapshot?, selected: String?, select: (String?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val devices = snapshot?.collectors.orEmpty()
+    if (devices.isEmpty()) return
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(devices.firstOrNull { it.key == selected }?.label ?: "所有设备")
+        }
+        DropdownMenu(open, { open = false }) {
+            DropdownMenuItem(text = { Text("所有设备") }, onClick = { select(null); open = false })
+            devices.forEach { device ->
+                DropdownMenuItem(text = { Text(device.label) }, onClick = { select(device.key); open = false })
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ScopePicker(snapshot: Snapshot?, value: DashboardScope, change: (DashboardScope) -> Unit,
     pinnedRanges: List<Range> = defaultRanges,
     header: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    var open by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     val choices = pinnedRanges.filter { it in rangeChoices }.distinct().take(4).ifEmpty { defaultRanges }
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             if (header != null) header() else Spacer(Modifier.weight(1f))
-            Box {
-            TextButton(onClick = { open = true }) {
-                Text(snapshot?.collectors?.firstOrNull { it.key == value.device }?.label ?: "所有设备")
-            }
-            DropdownMenu(open, { open = false }) {
-                DropdownMenuItem(text = { Text("所有设备") }, onClick = { change(value.copy(device = null)); open = false })
-                snapshot?.collectors.orEmpty().forEach { device ->
-                    DropdownMenuItem(text = { Text(device.label) }, onClick = { change(value.copy(device = device.key)); open = false })
-                }
-            }
-        }
+            UsageDevicePicker(snapshot, value.device) { change(value.copy(device = it, dayTotals = null)) }
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
                 choices.forEachIndexed { index, range ->
-                    SegmentedButton(value.range == range, { change(value.copy(range = range)) },
+                    SegmentedButton(value.day == null && value.range == range, { change(value.copy(range = range, day = null, dayTotals = null)) },
                         SegmentedButtonDefaults.itemShape(index, choices.size),
                         colors = SegmentedButtonDefaults.colors(activeContainerColor = MaterialTheme.colorScheme.primary,
                             activeContentColor = MaterialTheme.colorScheme.onPrimary), icon = {},
@@ -183,12 +204,13 @@ internal fun ScopePicker(snapshot: Snapshot?, value: DashboardScope, change: (Da
                 }
                 DropdownMenu(more, { more = false }) {
                     (rangeChoices - choices.toSet()).forEach { range ->
-                        DropdownMenuItem(text = { Text(range.label) }, onClick = { change(value.copy(range = range)); more = false })
+                        DropdownMenuItem(text = { Text(range.label) }, onClick = { change(value.copy(range = range, day = null, dayTotals = null)); more = false })
                     }
                 }
             }
         }
-        if (value.range !in choices) Text("当前范围 · " + value.range.label, style = MaterialTheme.typography.labelMedium)
+        if (value.day == null && value.range !in choices) Text("当前范围 · " + value.range.label, style = MaterialTheme.typography.labelMedium)
+        UsageDatePicker(snapshot, value.day) { change(value.copy(day = it, dayTotals = null)) }
     }
 }
 
@@ -218,8 +240,11 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
                     detail(card, null)
                 }
             }
+            if (scope.day != null && card in setOf(OverviewCard.QUOTAS, OverviewCard.WALLETS)) {
+                Text("当前快照", style = typography.labelSmall)
+            }
             when (card) {
-                OverviewCard.CONTRIBUTIONS -> ContributionPreview(snapshot)
+                OverviewCard.CONTRIBUTIONS -> ContributionPreview(snapshot, scope.device)
                 OverviewCard.SUMMARY -> {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         for ((label, value) in lines) Column(Modifier.weight(1f)) {
@@ -253,7 +278,7 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
                     val rows = tools(snapshot, period)
                     if (rows.isEmpty()) Text("工具用量未上报")
                     rows.take(8).forEach { tool ->
-                        val quota = tool.readings.firstOrNull { !it.stale && it.kind == "quota" && it.remainingPercent != null }
+                        val quota = tool.readings.takeIf { scope.day == null }?.firstOrNull { !it.stale && it.kind == "quota" && it.remainingPercent != null }
                         val value = displayNumber(tool.usage?.tokens) + (quota?.remainingPercent?.let {
                             " · " + displayNumber(it) + "%"
                         } ?: "")
@@ -261,7 +286,8 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
                     }
                 }
                 OverviewCard.QUOTAS -> {
-                    val rows = snapshot.favoriteLines(favorites, favoriteDisplay)
+                    val now = if (favoriteDisplay.showResetTime) quotaClock().value else java.time.Instant.now()
+                    val rows = snapshot.favoriteLines(favorites, favoriteDisplay, now)
                     if (rows.isEmpty()) Text("暂无读数") else rows.forEach { FavoriteQuotaRow(it, compact = compact) }
                 }
                 OverviewCard.WALLETS -> if (lines.isEmpty()) Text("暂无读数") else lines.forEach { (name, value) -> LedgerLine(name, value, compact = compact) }
@@ -316,6 +342,7 @@ internal fun ToolDetail(row: ToolSummary, period: Period?, freshnessMs: Long, st
     Text(row.label, style = MaterialTheme.typography.headlineSmall)
     LedgerLine("Tokens", displayNumber(row.usage?.tokens))
     LedgerLine("预估成本", money(row.usage?.costUsd))
+    row.usage?.let { UsageComponents(it) }
     if (row.readings.isEmpty() && row.sources.isEmpty()) Text(row.availability())
     period?.toolModels.orEmpty().filterKeys { toolId(it) == row.id }.values.flatten().take(20)
         .forEach { LedgerLine(it.label, displayNumber(it.tokens)) }

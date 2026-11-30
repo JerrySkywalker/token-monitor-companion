@@ -6,6 +6,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import io.github.jerryskywalker.tmcomp.core.*
@@ -51,14 +53,17 @@ internal enum class QuotaMetric(val label: String) { REMAINING("剩余"), USED("
 internal data class FavoriteQuotaDisplay(
     val style: QuotaDisplayStyle = QuotaDisplayStyle.BAR,
     val metric: QuotaMetric = QuotaMetric.REMAINING,
+    val showResetTime: Boolean = false,
+    val showResetCredits: Boolean = false,
 )
 
-internal data class FavoriteQuotaLine(val label: String, val value: String, val fill: Float?)
+internal data class FavoriteQuotaLine(val label: String, val value: String, val fill: Float?, val annotations: List<String> = emptyList())
 
 internal fun Snapshot.followedQuotas(): List<FavoriteQuota> = readings.filter { it.kind == "quota" }
     .sortedBy { it.remainingPercent ?: 101.0 }.take(4).map { FavoriteQuota(it.id, it.title()) }
 
-internal fun Snapshot.favoriteLines(selected: List<FavoriteQuota>?, display: FavoriteQuotaDisplay): List<FavoriteQuotaLine> {
+internal fun Snapshot.favoriteLines(selected: List<FavoriteQuota>?, display: FavoriteQuotaDisplay,
+    now: java.time.Instant = java.time.Instant.now()): List<FavoriteQuotaLine> {
     val quota = readings.filter { it.kind == "quota" }.associateBy { it.id }
     return (selected ?: followedQuotas()).map { item ->
         val reading = quota[item.id]
@@ -73,7 +78,8 @@ internal fun Snapshot.favoriteLines(selected: List<FavoriteQuota>?, display: Fav
             else -> "已用未知"
         }
         FavoriteQuotaLine(reading?.title() ?: item.label, value + if (reading?.stale == true) " · 缓存" else "",
-            percent?.toFloat()?.div(100)?.takeIf { display.style == QuotaDisplayStyle.BAR })
+            percent?.toFloat()?.div(100)?.takeIf { display.style == QuotaDisplayStyle.BAR },
+            reading?.let { quotaAnnotations(it, display.showResetTime, display.showResetCredits, now) }.orEmpty())
     }
 }
 
@@ -88,14 +94,19 @@ internal fun EditFavoriteQuotas(snapshot: Snapshot?, favorites: List<FavoriteQuo
     var filter by rememberSaveable { mutableStateOf("") }
     var style by rememberSaveable { mutableStateOf(initial.style) }
     var metric by rememberSaveable { mutableStateOf(initial.metric) }
+    var resetTime by rememberSaveable { mutableStateOf(initial.showResetTime) }
+    var resetCredits by rememberSaveable { mutableStateOf(initial.showResetCredits) }
     SettingsHeading("关注额度")
     SettingsGroup {
         ChoiceSetting("显示效果", style, QuotaDisplayStyle.entries, { it.label }) { style = it }
         SettingsDivider()
         ChoiceSetting("显示口径", metric, QuotaMetric.entries, { it.label }) { metric = it }
+        SettingsDivider()
+        QuotaPreference("显示重置倒计时", resetTime) { resetTime = it }
+        QuotaPreference("显示可用重置次数", resetCredits) { resetCredits = it }
     }
     val selection = draft.map { FavoriteQuota(it, labels[it] ?: "暂未上报") }
-    val display = FavoriteQuotaDisplay(style, metric)
+    val display = FavoriteQuotaDisplay(style, metric, resetTime, resetCredits)
     snapshot?.favoriteLines(selection, display)?.firstOrNull()?.let { line ->
         SettingsHeading("预览")
         FavoriteQuotaRow(line)
@@ -118,10 +129,22 @@ internal fun EditFavoriteQuotas(snapshot: Snapshot?, favorites: List<FavoriteQuo
 }
 
 @Composable
+internal fun QuotaPreference(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, onChange, modifier = Modifier.semantics { contentDescription = label })
+    }
+}
+
+@Composable
 internal fun FavoriteQuotaRow(line: FavoriteQuotaLine, compact: Boolean = false) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         LedgerLine(line.label, line.value, compact = compact)
         line.fill?.let { ShareBar(it) }
+        line.annotations.forEach {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

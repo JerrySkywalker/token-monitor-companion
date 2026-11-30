@@ -31,7 +31,9 @@ internal fun quotaAccounts(readings: List<Reading>, sources: List<ToolSource>): 
 
 internal fun QuotaAccount.forKind(kind: String): QuotaAccount? {
     val selected = readings.filter { it.kind == kind }
-    if (selected.isEmpty() && !(kind == "quota" && readings.isEmpty() && source != null)) return null
+    val accountOnly = kind == "quota" && source != null &&
+        (readings.isEmpty() || providerId == "codex" || source.resetCredits != null)
+    if (selected.isEmpty() && !accountOnly) return null
     return copy(readings = if (kind == "quota") selected + readings.filter { it.kind == "balance" } else selected)
 }
 
@@ -98,7 +100,7 @@ private fun weeklyTile(providerId: String, tile: QuotaTile): Boolean {
 
 private fun Reading.isMonthlyWindow() = windowMinutes?.let { it in 40_320L..44_640L } == true
 
-private fun windowTitle(reading: Reading) = when (reading.label.trim().lowercase()) {
+internal fun windowTitle(reading: Reading) = when (reading.label.trim().lowercase()) {
     "session", "5-hour", "5h", "5 hour" ->
         if (reading.windowMinutes == 300L || reading.label.trim().lowercase() in setOf("5-hour", "5h", "5 hour")) "5 小时" else "会话窗口"
     "weekly", "week", "7-day", "7d" -> "每周"

@@ -221,6 +221,18 @@ private fun WatchScreen() {
                     if (config != null && (view.localOnly || sync.link() == null)) item {
                         WatchMenuItem("从手机导入显示设置", !busy) { importing = WatchImportPurpose.DISPLAY }
                     }
+                    if (config != null && (view.localOnly || sync.link() == null)) {
+                        item {
+                            WatchMenuItem("Tile 倒计时 · " + if (config.display.tileResetTime) "开" else "关", !busy) {
+                                action { sync.configureLocalDisplay(config.display.copy(tileResetTime = !config.display.tileResetTime)) }
+                            }
+                        }
+                        item {
+                            WatchMenuItem("Tile 重置次数 · " + if (config.display.tileResetCredits) "开" else "关", !busy) {
+                                action { sync.configureLocalDisplay(config.display.copy(tileResetCredits = !config.display.tileResetCredits)) }
+                            }
+                        }
+                    }
                     if (snapshot != null) item { WatchMenuItem("外圈来源") { settingsPage = WatchSettingsPage.RING } }
                     if (config != null && !view.localOnly && sync.link() != null) item {
                         Text("在手机的 Wear OS 设置中调整图表和配色。", textAlign = TextAlign.Center,

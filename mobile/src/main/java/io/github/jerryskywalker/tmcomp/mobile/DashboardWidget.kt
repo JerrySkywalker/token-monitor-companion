@@ -127,12 +127,17 @@ class DashboardWidget : GlanceAppWidget() {
                         }
                     } else if (selection.card == OverviewCard.QUOTAS) {
                         val bars = widget.favoriteDisplay.style == QuotaDisplayStyle.BAR
-                        snapshot.favoriteLines(widget.favorites, widget.favoriteDisplay).take(if (bars) (if (wide) 4 else 2) else (if (wide) 5 else 3))
+                        snapshot.favoriteLines(widget.favorites, widget.favoriteDisplay).take(when {
+                            widget.favoriteDisplay.showResetTime || widget.favoriteDisplay.showResetCredits -> if (wide) 2 else 1
+                            bars -> if (wide) 4 else 2
+                            else -> if (wide) 5 else 3
+                        })
                             .forEach { row ->
                                 WidgetRow(GlanceModifier.widgetWidth()) {
                                     WidgetText(row.label, GlanceModifier.defaultWeight(), style = label, maxLines = 1)
                                     WidgetText(row.value, style = label, maxLines = 1)
                                 }
+                                row.annotations.forEach { WidgetText(it, style = label, maxLines = 1) }
                                 row.fill?.let { fill -> WidgetProgress(fill, GlanceModifier.widgetWidth().widgetHeight(3.dp),
                                     color = ColorProvider(palette.primary), backgroundColor = ColorProvider(palette.surfaceVariant)) }
                             }
