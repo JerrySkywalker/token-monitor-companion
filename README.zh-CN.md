@@ -10,26 +10,11 @@
 
 <p align="center">
   <a href="https://github.com/JerrySkywalker/token-monitor-companion/releases/latest">下载 APK</a> ·
-  <a href="#screenshots">截图</a> ·
   <a href="docs/ACCEPTANCE.md">验收记录</a> ·
   <a href="LICENSE">MIT 许可证</a>
 </p>
 
-Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android 手机 App 可以独立使用。Wear OS 伴侣可接收手机推送的用量，也可使用手表自己的 Wi-Fi 或蜂窝网络独立直连。两端共用现有 Hub，无需另装 Companion Server。[Hub API](https://github.com/Javis603/token-monitor/blob/v0.95.1/docs/API.md#get-apistats)
-
-<a name="screenshots"></a>
-
-## 截图
-
-| 手机总览 | 账户额度 | 用量趋势 |
-| :---: | :---: | :---: |
-| <img src="docs/assets/screenshots/android-overview.png" width="235" alt="Android 总览显示 Tokens 和预估成本" /> | <img src="docs/assets/screenshots/android-quotas.png" width="235" alt="Android 额度卡片显示多个工具的额度窗口" /> | <img src="docs/assets/screenshots/android-activity.png" width="235" alt="Android 活动页显示时间筛选和 K 线" /> |
-
-| 手表总览 | 手表额度分组 |
-| :---: | :---: |
-| <img src="docs/assets/screenshots/wear-os-overview.png" width="190" alt="圆形 Wear OS 看板显示 Tokens 和成本" /> | <img src="docs/assets/screenshots/wear-os-quotas.png" width="190" alt="圆形 Wear OS 看板按工具分组显示额度" /> |
-
-<p align="center"><sub>截图来自 v0.3.0 源码构建的 Android 和 Wear OS 原生模拟器，使用合成 Hub 数据。</sub></p>
+Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android 手机 App 可以独立使用。Wear OS 伴侣可接收手机推送的用量，也可使用手表自己的 Wi-Fi 或蜂窝网络独立直连。两端共用现有 Hub，无需另装 Companion Server。[Hub API](https://github.com/Javis603/token-monitor/blob/v0.101.0/docs/API.md)
 
 ## 主要功能
 

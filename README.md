@@ -10,24 +10,11 @@
 
 <p align="center">
   <a href="https://github.com/JerrySkywalker/token-monitor-companion/releases/latest">Download APKs</a> ·
-  <a href="#screenshots">Screenshots</a> ·
   <a href="docs/ACCEPTANCE.md">Acceptance results (Chinese)</a> ·
   <a href="LICENSE">MIT License</a>
 </p>
 
 Token Monitor Companion is an open-source client for your existing Token Monitor Hub. The Android app works on its own. The optional Wear OS app can receive usage from the phone or connect to the Hub directly over Wi-Fi or available cellular data. A single Token Monitor Hub serves both apps. [Hub API](https://github.com/Javis603/token-monitor/blob/v0.101.0/docs/API.md)
-
-## Screenshots
-
-| Android overview | Account quotas | Usage trends |
-| :---: | :---: | :---: |
-| <img src="docs/assets/screenshots/android-overview.png" width="235" alt="Android overview of token usage and estimated cost" /> | <img src="docs/assets/screenshots/android-quotas.png" width="235" alt="Android quota cards with separate time windows for multiple AI tools" /> | <img src="docs/assets/screenshots/android-activity.png" width="235" alt="Android Activity screen with usage filters and a candlestick chart" /> |
-
-| Wear OS overview | Wear OS quota groups |
-| :---: | :---: |
-| <img src="docs/assets/screenshots/wear-os-overview.png" width="190" alt="Round Wear OS overview with token and cost totals" /> | <img src="docs/assets/screenshots/wear-os-quotas.png" width="190" alt="Round Wear OS dashboard showing quotas grouped by tool" /> |
-
-<p align="center"><sub>Native Android and Wear OS emulator captures from the v0.3.0 source, with synthetic Hub data.</sub></p>
 
 ## Features
 
