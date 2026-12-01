@@ -282,19 +282,28 @@ internal fun ServerSettings(
 
 @Composable
 internal fun HubForm(startAddress: String, busy: Boolean, submit: String, onSubmit: (String, String) -> Unit) =
-    RelayHubForm(startAddress, false, false, busy, submit) { address, secret, _ -> onSubmit(address, secret) }
+    RelayHubForm(startAddress, false, false, busy, submit, advancedPublic = false) { address, secret, _ -> onSubmit(address, secret) }
 
 @Composable
 internal fun PhoneHubForm(startAddress: String, public: Boolean, busy: Boolean, submit: String,
-    onSubmit: (String, String, Boolean) -> Unit) = RelayHubForm(startAddress, public, true, busy, submit, onSubmit)
+    advancedPublic: Boolean = false, onSubmit: (String, String, Boolean) -> Unit) =
+    RelayHubForm(startAddress, public, true, busy, submit, advancedPublic, onSubmit)
 
 @Composable
 private fun RelayHubForm(startAddress: String, startPublic: Boolean, allowPublic: Boolean, busy: Boolean,
-    submit: String, onSubmit: (String, String, Boolean) -> Unit) {
-    var address by remember(startAddress) { mutableStateOf(startAddress) }
+    submit: String, advancedPublic: Boolean, onSubmit: (String, String, Boolean) -> Unit) {
+    var address by androidx.compose.runtime.saveable.rememberSaveable(startAddress) { mutableStateOf(startAddress) }
     var secret by remember(startAddress) { mutableStateOf("") }
-    var public by remember(startAddress, startPublic) { mutableStateOf(startPublic) }
-    if (allowPublic) FilterChip(public, { public = !public; secret = "" }, { Text("Worker 公开统计") }, enabled = !busy)
+    var public by androidx.compose.runtime.saveable.rememberSaveable(startAddress, startPublic) { mutableStateOf(startPublic) }
+    var showPublic by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(startPublic || !advancedPublic) }
+    if (allowPublic && advancedPublic) {
+        TextButton(onClick = { showPublic = !showPublic }, enabled = !busy) {
+            Text(if (showPublic) "收起高级选项" else "高级选项")
+        }
+    }
+    if (allowPublic && showPublic) {
+        FilterChip(public, { public = !public; secret = "" }, { Text("Worker 公开统计") }, enabled = !busy)
+    }
     OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(),
         label = { Text("Hub 地址") }, singleLine = true, enabled = !busy,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))

@@ -61,6 +61,7 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
     var code by remember { mutableStateOf<ImageBitmap?>(null) }
     var checking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -76,7 +77,7 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(attempt) {
         var opened: WatchPairingSession? = null
         try {
             val listener = withContext(Dispatchers.IO) {
@@ -116,9 +117,11 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            error = failure.message ?: "无法打开配对码"
+            val message = failure.message
+            error = if (message?.startsWith("配对码已过期") == true) "配对码已过期" else message ?: "无法打开配对码"
         } finally {
             opened?.close()
+            session = null
             code = null
             checking = false
         }
@@ -162,7 +165,10 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
                     Text(error ?: status,
                         modifier = Modifier.size(width = 132.dp, height = 58.dp), textAlign = TextAlign.Center,
                         style = MaterialTheme.typography.caption1)
-                    if (error != null) Chip(onClick = dismiss, label = { Text("关闭") })
+                    if (error != null) Chip(onClick = {
+                        error = null
+                        attempt++
+                    }, label = { Text("生成新配对码") })
                 }
             }
         }

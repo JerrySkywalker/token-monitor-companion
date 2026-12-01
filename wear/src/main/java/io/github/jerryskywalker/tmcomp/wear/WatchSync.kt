@@ -306,6 +306,17 @@ class WatchSync(context: Context) {
 
     suspend fun enablePhoneDiscovery() = mutex.withLock {
         val current = view()
+        if (current.config == null) {
+            val issue = try {
+                transport.connectedNodes()
+                null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                wearIssue(failure)
+            }
+            save(current.copy(wearIssue = issue))
+        }
         if (current.localOnly) {
             val phone = current.config?.copy(mode = Mode.PHONE, paused = false)
                 ?: WatchConfig(id, label)

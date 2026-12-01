@@ -109,6 +109,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     var error by remember { mutableStateOf<String?>(null) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var screen by rememberSaveable { mutableStateOf("") }
+    var firstRunPage by rememberSaveable { mutableStateOf(FirstRunPage.WELCOME) }
+    var offerWatchSetup by rememberSaveable { mutableStateOf(false) }
+    var wearSetupPath by rememberSaveable { mutableStateOf<WearSetupPath?>(null) }
+    val showingGuide = credentials == null || screen == "startGuide"
     var toolId by rememberSaveable { mutableStateOf<String?>(null) }
     var quotaAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var subscriptionId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -216,18 +220,27 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         }
     }
     fun back() {
+        error = null
+        if (showingGuide && firstRunPage != FirstRunPage.WELCOME) {
+            firstRunPage = FirstRunPage.WELCOME
+            return
+        }
+        if (screen == "watchConnect" && wearSetupPath != null) {
+            wearSetupPath = if (wearSetupPath == WearSetupPath.LAN) WearSetupPath.PHONE else null
+            return
+        }
         screen = when (screen) {
             "tool" -> "tools"
             "editor", "overviewRanges", "favorites" -> if (tab == 4) "overviewSettings" else ""
             "watch" -> "wear"
             "watchHub" -> watchHubParent
             "watchDisplay" -> watchDisplayParent
-            "watchPreset" -> "wear"
-            "hubEdit", "hubProfiles", "relayExtras" -> "server"
+            "watchPreset", "watchConnect" -> "wear"
+            "hubEdit", "hubProfiles", "relayExtras", "startGuide" -> "server"
             else -> ""
         }
     }
-    BackHandler(screen.isNotEmpty()) { back() }
+    BackHandler(screen.isNotEmpty() || showingGuide && firstRunPage != FirstRunPage.WELCOME) { back() }
     var confirmRemove by remember { mutableStateOf<WatchConfig?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var watchCode by remember { mutableStateOf<WatchPairingCode?>(null) }
@@ -348,7 +361,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             }
         }
     }
-    val showingWear = screen in setOf("wear", "watch", "watchDisplay", "watchHub")
+    val showingWear = screen in setOf("wear", "watchConnect", "watch", "watchDisplay", "watchHub")
     LaunchedEffect(lifecycle, showingWear) {
         if (!showingWear) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -377,6 +390,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "collectorDiagnostics" -> "采集诊断"
         "collectorDetail" -> "设备详情"
         "wear", "watch" -> "Wear OS"
+        "watchConnect" -> "连接手表"
         "watchDisplay", "watchPreset" -> "手表显示设置"
         "server" -> "Hub 详情"
         "hubEdit" -> "编辑手机 Hub"
@@ -396,13 +410,19 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     val overview = credentials != null && screen.isEmpty() && tab == 0
     val compactOverview = overview && overviewLayout == OverviewLayout.COMPACT
     val title = when {
-        credentials == null -> "连接 Token Monitor Hub"
+        showingGuide -> when (firstRunPage) {
+            FirstRunPage.WELCOME -> "Token Monitor"
+            FirstRunPage.CONNECT -> "连接 Token Monitor Hub"
+            FirstRunPage.SAMPLE -> "查看示例"
+        }
         detailTitle != null -> detailTitle
         else -> listOf("Token Monitor", "额度与余额", "活动", "设备", "设置")[tab]
     }
-    LaunchedEffect(tab, screen) { scroll.scrollTo(0) }
+    LaunchedEffect(tab, screen, firstRunPage, wearSetupPath) { scroll.scrollTo(0) }
     Scaffold(topBar = {
-        PhoneTopBar(title, onBack = if (detailTitle == null) null else ::back) {
+        val canGoBack = detailTitle != null || screen == "startGuide" ||
+            showingGuide && firstRunPage != FirstRunPage.WELCOME
+        PhoneTopBar(title, onBack = if (canGoBack) ::back else null) {
             when {
                 overview -> {
                     TextButton(::checkConnection, enabled = !busy, contentPadding = PaddingValues(horizontal = 6.dp)) {
@@ -435,19 +455,42 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         ) {
             if (busy && !inSettings && !activityRoot) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            if (credentials == null) {
-                PhoneHubForm("", false, busy, "连接 Hub") { address, secret, public ->
-                    act {
-                        sync.connect(hubConnection(address, secret, BuildConfig.DEBUG, public))
-                        hubReachable = true
-                    }
+            if (showingGuide) {
+                fun finishConnection() {
+                    offerWatchSetup = credentials == null
+                    hubReachable = true
+                    screen = ""
+                    tab = 0
                 }
-                if (profiles.isNotEmpty()) {
-                    SettingsHeading("已保存的 Hub")
-                    profiles.forEach { profile ->
-                        SettingRow(profile.connection.origin, enabled = !busy, onClick = {
-                            act { sync.connect(profile.connection) }
-                        })
+                when (firstRunPage) {
+                    FirstRunPage.WELCOME -> PhoneWelcome(
+                        onConnect = { firstRunPage = FirstRunPage.CONNECT },
+                        onSample = { firstRunPage = FirstRunPage.SAMPLE },
+                    )
+                    FirstRunPage.SAMPLE -> PhoneSample { firstRunPage = FirstRunPage.CONNECT }
+                    FirstRunPage.CONNECT -> {
+                        Text("填写已部署的 Token Monitor Hub。连接成功后即可查看首份用量。")
+                        PhoneHubForm(credentials?.origin.orEmpty(), credentials?.publicStats == true, busy,
+                            "连接 Hub", advancedPublic = true) { address, secret, public ->
+                            act {
+                                try {
+                                    sync.connect(hubConnection(address, secret, BuildConfig.DEBUG, public))
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    throw IllegalStateException(connectionHelp(failure), failure)
+                                }
+                                finishConnection()
+                            }
+                        }
+                        if (profiles.isNotEmpty()) {
+                            SettingsHeading("已保存的 Hub")
+                            profiles.forEach { profile ->
+                                SettingRow(profile.connection.origin, enabled = !busy, onClick = {
+                                    act { sync.connect(profile.connection); finishConnection() }
+                                })
+                            }
+                        }
                     }
                 }
             } else {
@@ -569,6 +612,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         quotaLayout = next
                     }
                     "server" -> {
+                        SettingsGroup {
+                            SettingRow("连接引导", "重新查看连接步骤", R.drawable.settings_info, onClick = {
+                                firstRunPage = FirstRunPage.WELCOME
+                                screen = "startGuide"
+                            })
+                        }
                         ServerSettings(credentials?.origin.orEmpty(), hubReachable, snapshot, stale,
                             state.usageError, busy, ::checkConnection, onEdit = { screen = "hubEdit" }, onClear = { confirmClear = true })
                         relayHub?.let { current ->
@@ -647,12 +696,30 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             watchPreset = next
                             scanWatch(WatchQrPurpose.DISPLAY)
                         })
+                    "watchConnect" -> {
+                        WearConnectionGuide(wearSetupPath, busy, state.wearIssue, state.systemPeerCount,
+                            state.watches, state.available,
+                            onPath = { wearSetupPath = it },
+                            onScan = { scanWatch() }, onImage = { pickWatchImage(WatchQrPurpose.HUB) },
+                            onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) },
+                            onPhoneLanImage = { pickWatchImage(WatchQrPurpose.PHONE) },
+                            onDiscover = { act { sync.discover() } },
+                            onBind = { device ->
+                                act {
+                                    sync.bind(device)
+                                    watchId = device.id
+                                    screen = "watch"
+                                }
+                            })
+                    }
                     "wear", "watch" -> {
                         if (screen == "wear") {
-                            WearPairingEntry(busy, state.wearIssue, state.systemPeerCount,
-                                onScan = { scanWatch() }, onImage = { pickWatchImage(WatchQrPurpose.HUB) },
-                                onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) },
-                                onPhoneLanImage = { pickWatchImage(WatchQrPurpose.PHONE) })
+                            SettingsGroup {
+                                SettingRow("连接手表", "从手机取数或手表自己取数", R.drawable.settings_watch, onClick = {
+                                    wearSetupPath = null
+                                    screen = "watchConnect"
+                                })
+                            }
                             if (lanPeers.isNotEmpty()) {
                                 SettingsHeading("局域网手表")
                                 SettingsGroup {
@@ -701,8 +768,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                     act {
                                         sync.bind(device)
                                         watchId = device.id
-                                        watchHubParent = "wear"
-                                        screen = "watchHub"
+                                        screen = "watch"
                                     }
                                 })
                         } else if (watch == null) {
@@ -711,6 +777,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                     }
                     else -> when (tab) {
                         0 -> {
+                            if (offerWatchSetup) WatchSetupOffer(onAdd = {
+                                offerWatchSetup = false
+                                wearSetupPath = null
+                                tab = 4
+                                screen = "watchConnect"
+                            }, onDismiss = { offerWatchSetup = false })
                             ScopePicker(snapshot, dashboardScope, ::setScope, pinnedRanges, header = {
                                 Column(Modifier.weight(1f)) {
                                     OverviewFreshness(snapshot, stale, state.usageError != null, busy)

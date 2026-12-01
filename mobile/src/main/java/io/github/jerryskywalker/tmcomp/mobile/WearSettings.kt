@@ -22,27 +22,74 @@ import io.github.jerryskywalker.tmcomp.core.WearIssue
 import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.title
 
+internal enum class WearSetupPath { PHONE, LAN, DIRECT }
+
 @Composable
-internal fun WearPairingEntry(busy: Boolean, issue: WearIssue?, systemPeerCount: Int?,
-    onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit, onPhoneLanImage: () -> Unit) {
-    SettingsHeading("添加手表")
-    SettingsGroup {
-        SettingRow("扫描手表配对码", icon = R.drawable.settings_watch,
-            summary = "将手机的 Hub 配置导入手表，用于独立直连。", enabled = !busy, onClick = onScan)
-        SettingsDivider()
-        SettingRow("从图片识别配对码", "使用仍在有效期内的手表二维码", enabled = !busy, onClick = onImage)
-        SettingsDivider()
-        SettingRow("配对局域网手机同步", icon = R.drawable.settings_watch,
-            summary = "同一 Wi‑Fi 下从手机 App 同步用量。", enabled = !busy, onClick = onPhoneLan)
-        SettingsDivider()
-        SettingRow("从图片配对手机同步", "选择仍有效的手机同步二维码", enabled = !busy, onClick = onPhoneLanImage)
+internal fun WearConnectionGuide(path: WearSetupPath?, busy: Boolean, issue: WearIssue?, systemPeerCount: Int?,
+    watches: List<WatchConfig>, available: List<DiscoveredWatch>,
+    onPath: (WearSetupPath) -> Unit,
+    onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit, onPhoneLanImage: () -> Unit,
+    onDiscover: () -> Unit, onBind: (DiscoveredWatch) -> Unit) {
+    when (path) {
+        null -> {
+            Text("选择手表用量的来源", style = MaterialTheme.typography.titleLarge)
+            SettingsGroup {
+                SettingRow("从手机取数", "手机连接 Hub，手表接收手机的用量。", R.drawable.settings_watch,
+                    onClick = { onPath(WearSetupPath.PHONE) })
+                SettingsDivider()
+                SettingRow("手表自己取数", "将当前 Hub 配置导入手表，再由手表连接 Hub。", R.drawable.settings_server,
+                    onClick = { onPath(WearSetupPath.DIRECT) })
+            }
+        }
+        WearSetupPath.PHONE -> {
+            val paired = (systemPeerCount ?: 0) > 0 && issue == null
+            val lastWatch = watches.lastOrNull()
+            val received = lastWatch?.report?.let { it.appliedVersion == lastWatch.version && it.snapshotRevision != null } == true
+            Text("系统手机同步", style = MaterialTheme.typography.titleLarge)
+            SettingsGroup {
+                ConnectionStep("系统配对", issue?.label ?: if (paired) "系统连接已就绪"
+                    else "先用手机的系统手表伴侣完成配对，并在手表选择「从手机取数」。", paired)
+                SettingsDivider()
+                ConnectionStep("App 绑定", if (lastWatch != null) "已绑定手表"
+                    else if (available.isNotEmpty()) "在下方选择手表并绑定。"
+                    else "让手表停在系统手机同步页面，再点「查找手表」。", lastWatch != null)
+                SettingsDivider()
+                ConnectionStep("首份快照", if (received) "手表已确认收到用量" else "绑定后等待手表收到手机的第一份快照。", received)
+            }
+            WearDevices(emptyList(), available, emptyList(), busy, onOpen = {}, onDiscover = onDiscover, onBind = onBind)
+            SettingsGroup {
+                SettingRow("使用局域网同步", "系统连接不可用时，在同一 Wi‑Fi 下扫码。", R.drawable.settings_watch,
+                    onClick = { onPath(WearSetupPath.LAN) })
+            }
+        }
+        WearSetupPath.LAN -> {
+            Text("局域网手机同步", style = MaterialTheme.typography.titleLarge)
+            Text("让两端连到可以互访的同一 Wi‑Fi。在手表选择「配对局域网手机同步」生成二维码。")
+            SettingsGroup {
+                SettingRow("配对局域网手机同步", "扫描手表当前显示的二维码", R.drawable.settings_watch,
+                    enabled = !busy, onClick = onPhoneLan)
+                SettingsDivider()
+                SettingRow("从图片配对手机同步", "选择仍有效的手机同步二维码", enabled = !busy, onClick = onPhoneLanImage)
+            }
+        }
+        WearSetupPath.DIRECT -> {
+            Text("手表自己取数", style = MaterialTheme.typography.titleLarge)
+            Text("在手表选择「从手机导入 Hub」。两端连到可以互访的同一 Wi‑Fi，然后扫描手表二维码。")
+            SettingsGroup {
+                SettingRow("扫描手表配对码", "安全下发当前 Hub 配置", R.drawable.settings_server,
+                    enabled = !busy, onClick = onScan)
+                SettingsDivider()
+                SettingRow("从图片识别配对码", "选择仍有效的手表二维码", enabled = !busy, onClick = onImage)
+            }
+        }
     }
-    val system = issue?.label ?: when (systemPeerCount) {
-        null -> "正在检测系统手机同步"
-        0 -> "等待系统配对或手表上线"
-        else -> "系统连接已就绪 · $systemPeerCount 个节点"
-    }
-    Text(system, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ConnectionStep(title: String, summary: String, done: Boolean) {
+    ListItem(headlineContent = { Text(title) }, supportingContent = { Text(summary) },
+        trailingContent = { SettingsStatus(if (done) "完成" else "待完成", done) },
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface))
 }
 
 @Composable

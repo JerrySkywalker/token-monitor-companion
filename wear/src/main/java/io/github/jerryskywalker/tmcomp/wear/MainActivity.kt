@@ -74,10 +74,23 @@ private fun WatchScreen() {
         }
     }
 
+    fun editHubOnWatch() {
+        promptHubInput(context, "Hub 地址", sync.hubOrigin(), InputType.TYPE_TEXT_VARIATION_URI) { address ->
+            promptHubSecret(context) { secret ->
+                action {
+                    sync.configureLocalHub(hubConnection(address, secret, BuildConfig.DEBUG))
+                    settingsPage = WatchSettingsPage.HOME
+                    connection = false
+                }
+            }
+        }
+    }
+
     val config = view.config
     val ring = config?.ringProvider
     val report = view.report
     val snapshot = view.snapshot
+    val activePage = if (config == null && settingsPage == WatchSettingsPage.HOME) WatchSettingsPage.SETUP else settingsPage
     LaunchedEffect(sync) { sync.changes().collect { view = it } }
     LaunchedEffect(sync) { sync.hubChanges().collect { hub = it } }
     val usePhoneTransport = !view.localOnly
@@ -121,9 +134,13 @@ private fun WatchScreen() {
         }
     }
     fun backFromSettings() {
-        if (settingsPage == WatchSettingsPage.RING) settingsPage = WatchSettingsPage.DISPLAY
-        else if (settingsPage != WatchSettingsPage.HOME) settingsPage = WatchSettingsPage.HOME
-        else if (snapshot != null) connection = false
+        when (settingsPage) {
+            WatchSettingsPage.RING -> settingsPage = WatchSettingsPage.DISPLAY
+            WatchSettingsPage.SETUP_PHONE, WatchSettingsPage.SETUP_DIRECT -> settingsPage = WatchSettingsPage.SETUP
+            WatchSettingsPage.SETUP -> settingsPage = WatchSettingsPage.HOME
+            WatchSettingsPage.HOME -> if (snapshot != null) connection = false
+            else -> settingsPage = WatchSettingsPage.HOME
+        }
     }
     BackHandler(importing == null && (settingsPage != WatchSettingsPage.HOME || connection && snapshot != null)) {
         backFromSettings()
@@ -140,10 +157,13 @@ private fun WatchScreen() {
             lanLinked -> "局域网手机同步"
             else -> "系统手机同步"
         }
-        StopWatchDashboard(snapshot, config, status, ring, { connection = true }) { action { sync.refresh() } }
+        StopWatchDashboard(snapshot, config, status, ring, {
+            settingsPage = WatchSettingsPage.HOME
+            connection = true
+        }) { action { sync.refresh() } }
         return
     }
-    val listState = key(settingsPage) { rememberScalingLazyListState() }
+    val listState = key(activePage) { rememberScalingLazyListState() }
     val backdrop = if (importing == null) Modifier else Modifier.blur(8.dp)
     Scaffold(modifier = backdrop, timeText = { TimeText() }, positionIndicator = { PositionIndicator(scalingLazyListState = listState) }) {
         ScalingLazyColumn(
@@ -151,11 +171,48 @@ private fun WatchScreen() {
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 32.dp),
             autoCentering = null,
         ) {
-            item { Text(settingsPage.label, style = MaterialTheme.typography.title3, textAlign = TextAlign.Center) }
-            if (settingsPage != WatchSettingsPage.HOME) {
-                item { CompactChip(onClick = ::backFromSettings, label = { Text("返回设置") }) }
+            item { Text(activePage.label, style = MaterialTheme.typography.title3, textAlign = TextAlign.Center) }
+            if (activePage != WatchSettingsPage.HOME && !(activePage == WatchSettingsPage.SETUP && config == null)) {
+                val label = if (activePage == WatchSettingsPage.SETUP_PHONE || activePage == WatchSettingsPage.SETUP_DIRECT) {
+                    "返回连接方式"
+                } else "返回设置"
+                item { CompactChip(onClick = ::backFromSettings, label = { Text(label) }) }
             }
-            when (settingsPage) {
+            when (activePage) {
+                WatchSettingsPage.SETUP -> {
+                    item { SetupHint("选择手表从哪里获取用量。") }
+                    item {
+                        WatchMenuItem("从手机取数", !busy) {
+                            settingsPage = WatchSettingsPage.SETUP_PHONE
+                            action { sync.enablePhoneDiscovery() }
+                        }
+                    }
+                    item { WatchMenuItem("手表自己取数", !busy) { settingsPage = WatchSettingsPage.SETUP_DIRECT } }
+                }
+                WatchSettingsPage.SETUP_PHONE -> {
+                    item { SetupHint("先在手机完成系统配对，再从 Token Monitor → 设置 → Wear OS 绑定这块手表。") }
+                    item { SetupHint(view.wearIssue?.label ?: if (sync.link() == null) "等待手机 App 绑定" else
+                        if (snapshot == null) "等待首份用量快照" else "已收到手机用量") }
+                    item { WatchMenuItem("重新查找手机", !busy) { action { sync.enablePhoneDiscovery() } } }
+                    item { SetupHint("同一 Wi‑Fi 下也可以扫二维码。") }
+                    item { WatchMenuItem("配对局域网手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
+                }
+                WatchSettingsPage.SETUP_DIRECT -> {
+                    item { SetupHint("手表直接访问 Token Monitor Hub。") }
+                    item { WatchMenuItem("从手机导入 Hub", !busy) { importing = WatchImportPurpose.HUB } }
+                    item { WatchMenuItem("本机配置 Hub", !busy, onClick = ::editHubOnWatch) }
+                    if (hub != null && (savedLan || sync.link() == null)) {
+                        item {
+                            WatchMenuItem("使用已保存的 Hub", !busy) {
+                                action {
+                                    sync.chooseLocalMode(Mode.DIRECT)
+                                    settingsPage = WatchSettingsPage.HOME
+                                    connection = false
+                                }
+                            }
+                        }
+                    }
+                }
                 WatchSettingsPage.HOME -> {
                     item { Text(watchConnectionLabel(config, phoneConnected, lanLinked), style = MaterialTheme.typography.caption1) }
                     item { WatchMenuItem("连接与同步") { settingsPage = WatchSettingsPage.CONNECTION } }
@@ -201,21 +258,7 @@ private fun WatchScreen() {
                             }
                         }
                     } else item { Text("系统配对的同步模式在手机 Wear OS 中设置", style = MaterialTheme.typography.caption2) }
-                    item { WatchMenuItem("配对局域网手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
-                    item { WatchMenuItem("从手机导入 Hub", !busy) { importing = WatchImportPurpose.HUB } }
-                    if (config == null || config.mode == Mode.DIRECT || lanLinked) item {
-                        WatchMenuItem("本机配置 Hub", !busy) {
-                            promptHubInput(context, "Hub 地址", sync.hubOrigin(), InputType.TYPE_TEXT_VARIATION_URI) { address ->
-                                promptHubSecret(context) { secret ->
-                                    action {
-                                        sync.configureLocalHub(hubConnection(address, secret, BuildConfig.DEBUG))
-                                        settingsPage = WatchSettingsPage.HOME
-                                        connection = false
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    item { WatchMenuItem("连接引导", !busy) { settingsPage = WatchSettingsPage.SETUP } }
                     if (view.localOnly) item {
                         WatchMenuItem("启用系统手机同步", !busy) { action { sync.enablePhoneDiscovery() } }
                     }
@@ -279,6 +322,7 @@ private fun WatchScreen() {
 
 private enum class WatchSettingsPage(val label: String) {
     HOME("设置"), CONNECTION("连接与同步"), DISPLAY("显示设置"), RING("外圈来源"), MANAGE("管理"),
+    SETUP("连接手表"), SETUP_PHONE("系统手机同步"), SETUP_DIRECT("手表自己取数"),
 }
 
 private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?, lan: Boolean): String = when (config?.mode) {
@@ -289,6 +333,12 @@ private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?,
         false -> if (lan) "局域网手机同步 · 等待连接" else "系统手机同步 · 等待连接"
         null -> if (lan) "局域网手机同步" else "系统手机同步"
     }
+}
+
+@Composable
+private fun SetupHint(text: String) {
+    Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.caption1,
+        color = MaterialTheme.colors.onSurfaceVariant)
 }
 
 @Composable
