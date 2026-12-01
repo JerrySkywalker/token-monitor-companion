@@ -895,6 +895,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                             lanPairs.remember(watchId, reply.phoneLanLabel ?: "Wear OS", offer)
                             lanPeers = lanPairs.peers()
                             PhoneLanService.start(context)
+                            screen = "wear"
                             Toast.makeText(context, "手表已配对手机同步", Toast.LENGTH_SHORT).show()
                         }
                     }) { Text("配对并启动同步") }
