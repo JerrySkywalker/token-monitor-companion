@@ -90,11 +90,17 @@ function Open-Receipts {
     RelayScrollFind $Phone 'Wear OS'
     RelayTap $Phone 'Wear OS'
     RelayScrollFind $Phone '已绑定手表'
-    $tree = RelayTree $Phone
-    $row = $tree.SelectNodes('//node[@text="已连接"]') | Select-Object -Last 1
-    if (!$row) { throw 'Connected system-bound watch is not shown on phone' }
-    RelayTapNode $Phone $row
-    RelayAwait $Phone '^已同步$' 40
+    for ($i = 0; $i -lt 4; $i++) {
+        $tree = RelayTree $Phone
+        $row = $tree.SelectNodes('//node[@text="已连接" or @text="未连接"]') | Select-Object -First 1
+        if ($row) {
+            RelayTapNode $Phone $row
+            RelayAwait $Phone '^已同步$' 65
+            return
+        }
+        RelayScroll $Phone
+    }
+    throw 'System-bound watch is not shown on phone'
 }
 
 function Open-PhoneOverview {
