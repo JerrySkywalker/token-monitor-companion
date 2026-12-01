@@ -36,9 +36,10 @@ RelayTap $Wear '手表连接与外圈设置'
 RelayTap $Wear '连接与同步'
 RelayScrollFind $Wear $watchEntry 6
 
-$directory = Join-Path $env:TEMP ('tmcomp-avd-qr-' + [guid]::NewGuid().ToString('N'))
+$nonce = [guid]::NewGuid().ToString('N')
+$directory = Join-Path $env:TEMP ('tmcomp-avd-qr-' + $nonce)
 $null = New-Item -ItemType Directory -Path $directory
-$remote = '/sdcard/Download/TMComp-Relay-QR.png'
+$remote = "/sdcard/Download/TMComp-Relay-QR-$nonce.png"
 $inputFile = Join-Path $directory 'qr-input.png'
 $capture = $null
 

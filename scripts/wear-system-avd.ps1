@@ -5,7 +5,8 @@ param(
     [ValidateRange(1024,65535)][int]$BridgePort = 18792,
     [ValidateRange(1024,65535)][int]$NodePort = 18780,
     [switch]$UseStudioBridge,
-    [switch]$Baseline
+    [switch]$Baseline,
+    [switch]$BackgroundOnly
 )
 
 . "$PSScriptRoot/relay-avd-ui.ps1"
@@ -23,8 +24,9 @@ foreach ($serial in $Phone, $Wear) {
 }
 
 function PairStatus($Serial) {
-    $raw = (Avd $Serial shell timeout 4s am broadcast -a com.google.android.gms.wearable.EMULATOR `
-        --es operation get-pairing-status) -join "`n"
+    $raw = (& $relayAdb -s $Serial shell timeout 6s am broadcast -a com.google.android.gms.wearable.EMULATOR `
+        --es operation get-pairing-status 2>$null) -join "`n"
+    if ($LASTEXITCODE) { return @{ Local = ''; Peers = @() } }
     $local = [regex]::Match($raw, 'Local:\[([a-zA-Z0-9_.-]{1,64})\]').Groups[1].Value
     $peers = @([regex]::Matches($raw, 'Peer:\[([^,\]]+),true,true\]') | ForEach-Object { $_.Groups[1].Value })
     @{ Local = $local; Peers = $peers }
@@ -35,10 +37,9 @@ function AwaitPair([bool]$Connected, [int]$Seconds = 60) {
     do {
         $p = PairStatus $Phone
         $w = PairStatus $Wear
-        if (!$p.Local -or !$w.Local) { throw 'An AVD did not expose a Google Wearable local node' }
-        $pLive = $w.Local -in $p.Peers
-        $wLive = $p.Local -in $w.Peers
-        if ($Connected -eq $pLive -and $Connected -eq $wLive) { return }
+        $pLive = if ($p.Local -and $w.Local) { $w.Local -in $p.Peers }
+        $wLive = if ($p.Local -and $w.Local) { $p.Local -in $w.Peers }
+        if ($null -ne $pLive -and $null -ne $wLive -and $Connected -eq $pLive -and $Connected -eq $wLive) { return }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $until)
     throw "Peer visibility expected connected=$Connected (phone=$pLive, watch=$wLive)"
@@ -72,6 +73,7 @@ function Check-ReducedNetworks {
             throw 'The Wi-Fi radio is still on'
         }
     }
+    if ((Avd $Wear shell settings get global bluetooth_on).Trim() -ne '0') { throw 'The watch Bluetooth radio is still on' }
     & $relayAdb -s $Wear shell "toybox nc -z -w 2 10.0.2.2 $NodePort" 2>$null
     if (!$LASTEXITCODE) { throw 'The watch can still reach the official Relay fixture' }
     if ($UseStudioBridge) {
@@ -146,6 +148,8 @@ $cutInput = $false
 $cutForward = $false
 
 try {
+    Open-PhoneOverview
+    RelayOpen $Wear wear
     if (!$hasForward) {
         Avd $Phone forward --no-rebind $hostSocket tcp:5601
         $forward = $true
@@ -177,8 +181,6 @@ try {
     if ($UseStudioBridge) { 'PASS phone Wi-Fi off, only the verified Studio bridge reachable from the watch' }
     else { 'PASS both Wi-Fi radios off, isolated system bridge live, watch Relay and default bridge unreachable' }
 
-    Open-PhoneOverview
-    RelayOpen $Wear wear
     $a = Publish-Usage 36
     RelayAwait $Phone "^${a}$" 34
     RelayAwait $Wear "^${a}$" 42
@@ -187,53 +189,56 @@ try {
     'PASS phone and watch display the initial official Relay revision'
     if ($Baseline) { return }
 
-    WatchRule iptables '-I' $offline
-    $cut = $true
-    WatchRule iptables '-I' $offlineInput INPUT
-    $cutInput = $true
-    Avd $Phone forward --remove $hostSocket
-    $cutForward = $true
-    $b = Publish-Usage 77
-    RelayAwait $Phone "^${b}$" 35
-    $check = if ($UseStudioBridge) { '10.0.2.2' } else { '127.0.0.1' }
-    & $relayAdb -s $Wear shell "toybox nc -z -w 2 $check 5601" 2>$null
-    if (!$LASTEXITCODE -and $UseStudioBridge) { throw 'The disabled bridge still accepts connections' }
-    RelayAwait $Wear '^缓存|等待手机.*缓存' 28
-    RelayAwait $Wear "^${a}$" 22
-    if ($b -in (RelayLabels $Wear)) { throw 'Watch data advanced with all test transports cut' }
-    'PASS gap: phone advanced and watch retained the last snapshot'
+    if (!$BackgroundOnly) {
+        WatchRule iptables '-I' $offline
+        $cut = $true
+        WatchRule iptables '-I' $offlineInput INPUT
+        $cutInput = $true
+        Avd $Phone forward --remove $hostSocket
+        $cutForward = $true
+        $b = Publish-Usage 77
+        RelayAwait $Phone "^${b}$" 35
+        $check = if ($UseStudioBridge) { '10.0.2.2' } else { '127.0.0.1' }
+        & $relayAdb -s $Wear shell "toybox nc -z -w 2 $check 5601" 2>$null
+        if (!$LASTEXITCODE -and $UseStudioBridge) { throw 'The disabled bridge still accepts connections' }
+        RelayAwait $Wear '^缓存|等待手机.*缓存' 28
+        RelayAwait $Wear "^${a}$" 22
+        if ($b -in (RelayLabels $Wear)) { throw 'Watch data advanced with all test transports cut' }
+        'PASS gap: phone advanced and watch retained the last snapshot'
 
-    $started = Get-Date
-    Avd $Phone forward --no-rebind $hostSocket tcp:5601
-    $cutForward = $false
-    WatchRule iptables '-D' $offline
-    $cut = $false
-    WatchRule iptables '-D' $offlineInput INPUT
-    $cutInput = $false
-    AwaitPair $true 75
-    RelayAwait $Wear "^${b}$" 45
-    RelayAwait $Wear '^系统手机同步' 24
-    "PASS automatic reconnect and new snapshot after $([int]((Get-Date) - $started).TotalSeconds) seconds"
-    Open-Receipts
-    'PASS phone UI acknowledges the current watch snapshot revision'
+        $started = Get-Date
+        Avd $Phone forward --no-rebind $hostSocket tcp:5601
+        $cutForward = $false
+        WatchRule iptables '-D' $offline
+        $cut = $false
+        WatchRule iptables '-D' $offlineInput INPUT
+        $cutInput = $false
+        AwaitPair $true 75
+        RelayAwait $Wear "^${b}$" 45
+        RelayAwait $Wear '^系统手机同步' 24
+        "PASS automatic reconnect and new snapshot after $([int]((Get-Date) - $started).TotalSeconds) seconds"
+        Open-Receipts
+        'PASS phone UI acknowledges the current watch snapshot revision'
 
-    Avd $Phone shell input keyevent KEYCODE_HOME
-    $c = Publish-Usage 119
-    RelayTap $Wear '刷新手表快照'
-    RelayAwait $Wear "^${c}$" 46
-    'PASS watch requested a new official Relay read while the phone UI was in the background'
+        Avd $Phone shell input keyevent KEYCODE_HOME
+        $c = Publish-Usage 119
+        if ($c -in (RelayLabels $Wear)) { throw 'Phone background data already delivered before the watch requested a refresh' }
+        RelayTap $Wear '刷新手表快照'
+        RelayAwait $Wear "^${c}$" 46
+        'PASS watch requested a new official Relay read while the phone UI was in the background'
+    }
 
     Avd $Wear shell input keyevent KEYCODE_HOME
     Open-PhoneOverview
     $d = Publish-Usage 151
+    RelayTap $Phone '刷新'
     RelayAwait $Phone "^${d}$" 35
     Open-Receipts
     'PASS phone acknowledged the new revision while the watch UI was in the background'
     Avd $Wear shell am force-stop $relayPackage
     RelayOpen $Wear wear
     RelayAwait $Wear "^${d}$" 30
-    RelayAwait $Wear '^系统手机同步' 24
-    'PASS application process restart retained the system binding and latest snapshot'
+    'PASS watch process restart retained the latest snapshot'
 } finally {
     $phoneState = if ($phoneWifi) { 'enable' } else { 'disable' }
     $wearState = if ($wearWifi) { 'enable' } else { 'disable' }

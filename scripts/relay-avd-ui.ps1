@@ -6,7 +6,11 @@ $relayPackage = 'io.github.jerryskywalker.tmcomp'
 function Avd([string]$Serial) {
     if ($Serial -notmatch '^emulator-[0-9]+$') { throw 'Expected a local emulator serial' }
     & $relayAdb -s $Serial @args
-    if ($LASTEXITCODE) { throw "ADB failed on $Serial" }
+    if ($LASTEXITCODE) {
+        # Report the command family only. Shell arguments can contain fixture credentials.
+        $operation = @($args | Select-Object -First 2 | Where-Object { $_ -match '^[a-zA-Z_-]{1,30}$' }) -join ' '
+        throw "ADB $operation failed on $Serial (exit $LASTEXITCODE)"
+    }
 }
 function AssertAvd([string]$Serial, [ValidateSet('mobile','wear')][string]$Kind) {
     if ((Avd $Serial shell getprop ro.boot.qemu).Trim() -ne '1' -or
