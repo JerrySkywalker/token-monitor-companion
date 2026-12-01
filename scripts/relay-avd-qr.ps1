@@ -29,11 +29,34 @@ $null = RelayAwait $Phone ('^' + [regex]::Escape($PhoneTokens) + '$') 18
 RelayNav $Phone '设置'
 RelayScrollFind $Phone 'Wear OS' 5
 RelayTap $Phone 'Wear OS'
+if ((RelayLabels $Phone) -contains '连接手表') {
+    RelayTap $Phone '连接手表'
+    if ($PhoneLan) {
+        RelayTap $Phone '从手机取数'
+        RelayScrollFind $Phone '使用局域网同步'
+        RelayTap $Phone '使用局域网同步'
+    } else {
+        RelayTap $Phone '手表自己取数'
+    }
+}
 
 Avd $Wear shell am force-stop $relayPackage
 RelayOpen $Wear wear
-RelayTap $Wear '手表连接与外圈设置'
-RelayTap $Wear '连接与同步'
+if ((RelayLabels $Wear) -contains '手表连接与外圈设置') {
+    RelayTap $Wear '手表连接与外圈设置'
+    RelayTap $Wear '连接与同步'
+}
+$labels = RelayLabels $Wear
+if ($labels -contains '从手机取数' -or $labels -contains '连接手表') {
+    RelayScrollFind $Wear $(if ($PhoneLan) { '从手机取数' } else { '手表自己取数' })
+    RelayTap $Wear $(if ($PhoneLan) { '从手机取数' } else { '手表自己取数' })
+} elseif ((Avd $Wear shell dumpsys package $relayPackage | Select-String 'versionName=0\.13\.0$')) {
+    RelayScrollFind $Wear '连接引导'
+    RelayTap $Wear '连接引导'
+    $path = if ($PhoneLan) { '从手机取数' } else { '手表自己取数' }
+    RelayScrollFind $Wear $path
+    RelayTap $Wear $path
+}
 RelayScrollFind $Wear $watchEntry 6
 
 $nonce = [guid]::NewGuid().ToString('N')

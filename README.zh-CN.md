@@ -16,6 +16,20 @@
 
 Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android 手机 App 可以独立使用。Wear OS 伴侣可接收手机推送的用量，也可使用手表自己的 Wi-Fi 或蜂窝网络独立直连。两端共用现有 Hub，无需另装 Companion Server。[Hub API](https://github.com/Javis603/token-monitor/blob/v0.101.0/docs/API.md)
 
+## 应用截图
+
+截图来自 Android 与 Wear OS 模拟器，使用合成用量和额度。
+
+<p align="center">
+  <img src="docs/assets/screenshots/phone-overview.png" width="230" alt="Android 总览，含用量与成本和 Tokens 趋势" />
+  <img src="docs/assets/screenshots/wear-overview.png" width="170" alt="Wear OS 圆形手表用量看板" />
+</p>
+
+| 设备 | 查看其他界面 |
+| --- | --- |
+| Android | [首次启动](docs/assets/screenshots/phone-welcome.png) · [额度与余额](docs/assets/screenshots/phone-quotas.png) |
+| Wear OS | [分组额度](docs/assets/screenshots/wear-quotas.png) · [趋势](docs/assets/screenshots/wear-trend.png) |
+
 ## 主要功能
 
 - **总览和小工具。** 总览卡片可添加、移除和拖动，最多固定四个时间筛选。关注额度可精确选到工具、账号和限制窗口，支持已用或剩余口径，以及纯文字或带数据条样式。Glance 桌面小工具共用这些设置。
@@ -37,44 +51,48 @@ Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android
 
 [Relay 接口覆盖和模拟器验收环境](docs/RELAY.md)
 
+
 ## 快速开始
 
-1. Android 11 或以上的手机安装 `token-monitor-companion-android-v*.apk`。Wear OS 手表下载 `token-monitor-companion-wear-os-v*.apk`，可通过无线调试安装。下载后用 `SHA256SUMS.txt` 核对文件。[GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS 无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)
-2. 打开手机 App，填写 Hub 的 HTTPS 地址和 Hub Secret，点「连接 Hub」。「设置 → Token Monitor Hub」可检查连接并编辑配置。
+1. 在发布页下载 Android APK 并安装到 Android 11 或以上的手机。手表需要单独的 Wear OS APK，可通过无线调试安装。下载后用同页的 \`SHA256SUMS.txt\` 核对文件。 [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS 无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)
+2. 打开手机 App，点「连接现有 Hub」，填写 Hub 的 HTTPS 地址和 Secret。想先看界面时，可以点「查看示例」。公开 Worker 的用户可在「高级选项」开启「Worker 公开统计」。
+3. 验证成功后直接进入总览。可选择「添加手表」，也可点「稍后再说」。要重新查看引导，打开「设置 → Token Monitor Hub → 连接引导」。
 
-两端 Release APK 使用相同应用 ID 和发布证书。同签名版本可以覆盖升级。Debug 和 Release 签名不同，切换安装渠道需要卸载原版本，原版本的本地配置会随卸载清除。
+Release 手机和手表 APK 使用同一应用 ID 和发布证书。同签名可以覆盖升级。切换 Debug 和 Release 安装渠道需要卸载旧版，卸载会清除本机配置。
 
-手机端可在「设置 → 总览 → 总览布局」中选择「普通」或「紧凑」。切换后保留原有卡片与排列顺序。 在「设置 → 关于」可以查看源码和鸣谢，并通过 GitHub 检查最新稳定版。
+## Wear OS 连接
 
-## Wear OS 使用方式
+| 连接方式 | 谁向 Hub 取数 | 使用条件 |
+| --- | --- | --- |
+| 系统手机同步 | 手机 | 完成 Wear OS 系统配对，两端安装同签名 App。 |
+| 局域网手机同步 | 手机 | 手机和手表在可以互访的同一 Wi‑Fi。 |
+| 独立直连 | 手表 | 手表可以联网访问 Hub。 |
 
-| 模式 | 数据来源 |
-| --- | --- |
-| **手机同步** | 手机从 Hub 取数。已系统配对的设备可用 Wear OS Data Layer，也可在同一 Wi‑Fi 下扫码建立加密局域网同步。 |
-| **独立直连** | 手表通过自己的网络访问 Hub 的 HTTPS API。 |
+### 系统手机同步
 
-### 同一 Wi‑Fi 下从手机同步
+1. 用手机系统的手表伴侣完成配对。在手表的 Token Monitor 首屏选择「从手机取数」。已配置的手表可经「设置 → 连接与同步 → 连接引导」打开相同入口。
+2. 在手机打开「设置 → Wear OS → 连接手表 → 从手机取数」。点「查找手表」，选中设备并绑定。
+3. 手表在收到首份快照后显示看板。手机手表详情中的「已同步」表示对应快照已被手表确认。断线时可看缓存。 [Wear OS Data Layer](https://developer.android.com/training/wearables/data/overview)
 
-在手表打开「设置 → 连接与同步 → 配对局域网手机同步」。在手机打开「设置 → Wear OS → 配对局域网手机同步」，扫码并点「配对并启动同步」。手机通过前台服务在后台与手表同步，可从手机 Wear OS 设置停止同步或移除配对。配对只交换该手表的专用密钥，手机的 Hub Secret 留在手机上。
+### 局域网手机同步
 
-手表完成一次 Hub 导入后，可以在「连接与同步」切换局域网手机同步和独立直连。要切回系统配对路径，在同一菜单点「启用系统手机同步」。
+1. 让两端连到可以互访的同一 Wi‑Fi。在手表的「从手机取数」页面选「配对局域网手机同步」。
+2. 在手机打开「设置 → Wear OS → 连接手表 → 从手机取数 → 使用局域网同步」，用相机扫码或选择有效二维码图片，然后点「配对并启动同步」。
+3. 手机在前台服务运行期间提供局域网快照。可以在手机「设置 → Wear OS」启动、停止同步或移除手表。
 
-### 扫码导入并启用独立直连
+### 独立直连和显示管理
 
-1. 让手机和手表连到可以相互访问的同一 Wi-Fi。
-2. 在手表打开「设置 → 连接与同步 → 从手机导入 Hub」。看板上的齿轮可进入设置。
-3. 在手机「设置 → Wear OS → 扫描手表配对码」扫描表上的二维码，再点「发送 Hub 配置」。
-4. 等待手机显示「手表已验证 Hub」。配置保存后，手表进入独立直连。点击看板底部时间可手动刷新，在齿轮中查看「本机取数」。
+1. 在手表连接引导选择「手表自己取数」。可以点「本机配置 Hub」填写地址和 Secret，或点「从手机导入 Hub」显示配置二维码。
+2. 使用二维码时，两端连到可互访的同一 Wi‑Fi，从手机「设置 → Wear OS → 连接手表 → 手表自己取数」扫码，然后点「发送 Hub 配置」。手机收到「手表已验证 Hub」后，手表即可用已保存的配置取数。
+3. 已绑定手表的额度、趋势和 OLED 设置可从手机手表详情的「显示与实时预览」修改。未使用系统绑定的手表可用「独立手表显示预设」扫码接收显示设置。
 
-配对码有效期两分钟，使用一次即失效。Hub 配置通过局域网加密传输，两端使用 Android Keystore 保护保存的 Hub Secret。只安装手表 App 时，可在「本机配置 Hub」直接输入 HTTPS 地址和 Secret。
+配对码有效两分钟。过期后在表端生成新码。Hub 配置通过加密连接传输，两端使用 Android Keystore 保护保存的 Secret。
 
-### 手机推送与手表显示设置
+## 常见连接问题
 
-1. 先在系统中配对手机和手表，再打开两端 App。在手机「设置 → Wear OS」发现并绑定手表。已通过扫码进入独立直连的手表需先在连接页点「允许手机发现」。
-2. 在手机的手表设置中选择「系统手机同步」，以「已同步」回执确认最新用量送达。手表的刷新按钮可请求手机取数。短时断线时显示缓存，连接恢复后接收最新快照。要切换到独立直连，可在同一设置页下发 Hub 配置，验证后选择「独立直连」。[Data Layer 文档](https://developer.android.com/training/wearables/data/overview)
-3. 已绑定手表可在「显示与实时预览」设置显示。独立手表打开「显示设置 → 从手机导入显示设置」，再从手机「独立手表显示预设」扫码下发。
-
-手机和独立直连的手表在前台监听 Hub 更新，数据到达后刷新。手机推送模式由 Wear OS 数据事件触发手表刷新。Hub 不提供事件流时，前台仍会定时取数，后台继续按系统调度刷新。
+- **Hub 拒绝访问。** 检查 Hub 地址和 Secret。公开 Worker 请在连接页启用「Worker 公开统计」。
+- **手机已配对，App 仍找不到手表。** 在手表打开 Token Monitor 并进入「从手机取数」，核对两端安装了同签名 APK，再尝试「查找手表」。
+- **已连接但显示缓存。** 查看「手机取数」及「手表收到」两个时间。前者表示数据获取时间，后者表示手表应用接收的时间。独立直连显示「本机取数」。
 
 ## 本地构建与验收
 
@@ -85,7 +103,7 @@ Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android
 .\scripts\local-ci.ps1 -Release
 ```
 
-本地 CI 运行 Kotlin 测试、两端 Lint 和 Debug 构建。`-Release` 还会构建未签名的 Release APK。发布页文件以项目发布证书签名。[模拟器验收方法](docs/AVD.md) · [验收记录](docs/ACCEPTANCE.md)
+本地 CI 运行 Kotlin 测试、两端 Lint 和 Debug 构建。`-Release` 还会构建未签名的 Release APK。发布页文件以项目发布证书签名。[模拟器验收与截图复拍](docs/AVD.md) · [验收记录](docs/ACCEPTANCE.md)
 
 ## 致谢与许可
 

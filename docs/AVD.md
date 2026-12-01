@@ -30,3 +30,14 @@
 | 额度与 Wear OS Tile | 验证标准与紧凑布局。手表横滑查看额度及趋势，添加系统 Tile 后点击回到看板。 |
 
 对真实 Hub 截取的画面、日志和测试数据应保存在本地。报告面向外部读者时可使用合成数据。
+
+## 首次安装和 README 截图
+
+1. 在两台空白测试 AVD 安装同签名的新 APK。先核对手机欢迎页和示例页，以及手表两个数据来源入口。
+2. 用 [官方 Relay 合成夹具](RELAY.md) 验证手机首次连接。确认错误 Secret 显示提示、地址保留，重新填写正确值后进入总览，添加手表可跳过。
+3. 对已系统配对的测试设备，从两端连接引导进入系统手机同步。局域网和独立直连的图片扫码可用 `scripts/relay-avd-qr.ps1` 验证。检查配对码过期后出现「生成新配对码」。
+4. 复拍使用干净的 Android 和 Wear OS AVD、合成账号和采集设备、同一主题。手机总览选「7 天」以显示日历史曲线。手表横滑进入额度和趋势。
+5. 页面停在目标界面后运行 `./scripts/readme-shot.ps1 -Serial <模拟器序列> -Scene <场景> -SyntheticFixture`。手机场景为 `phone-welcome`、`phone-overview` 和 `phone-quotas`。手表场景为 `wear-overview`、`wear-quotas` 和 `wear-trend`。
+6. 检查 `.local/readme-screenshots` 里的图片和状态栏。人工审查后，将两份 README 引用的六张图复制到 `docs/assets/screenshots`。
+
+可从同一台测试设备的 Debug 日志按 `TmCompSyncPerf` 标签统计前台检测、快照写入和后台任务次数。比较时固定连接拓扑、UI 前后台状态和 Relay 更新频率，保留分母和采样时长。

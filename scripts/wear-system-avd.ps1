@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Wear,
     [ValidateRange(1024,65535)][int]$BridgePort = 18792,
     [ValidateRange(1024,65535)][int]$NodePort = 18780,
+    [string]$Version = "0.13.0",
     [switch]$UseStudioBridge,
     [switch]$Baseline,
     [switch]$BackgroundOnly
@@ -16,10 +17,10 @@ if (!$env:TMCOMP_FIXTURE_SECRET) { throw 'Set the local synthetic Relay fixture 
 if ($UseStudioBridge) { $BridgePort = 5601 }
 if (($BridgePort -eq 5601 -and !$UseStudioBridge) -or $BridgePort -eq $NodePort) { throw 'Invalid bridge port' }
 if ((Avd $Wear shell su 0 id -u).Trim() -ne '0') { throw 'The Wear test AVD must support su 0' }
-$version = if ($Baseline) { '0.11.0' } else { '0.12.0' }
+$expectedVersion = if ($Baseline) { '0.11.0' } else { $Version }
 foreach ($serial in $Phone, $Wear) {
-    if (!(Avd $serial shell dumpsys package $relayPackage | Select-String ('^\s*versionName=' + [regex]::Escape($version) + '$'))) {
-        throw "Expected version $version on the selected test pair"
+    if (!(Avd $serial shell dumpsys package $relayPackage | Select-String ('^\s*versionName=' + [regex]::Escape($expectedVersion) + '$'))) {
+        throw "Expected version $expectedVersion on the selected test pair"
     }
 }
 

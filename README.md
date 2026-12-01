@@ -16,6 +16,20 @@
 
 Token Monitor Companion is an open-source client for your existing Token Monitor Hub. The Android app works on its own. The optional Wear OS app can receive usage from the phone or connect to the Hub directly over Wi-Fi or available cellular data. A single Token Monitor Hub serves both apps. [Hub API](https://github.com/Javis603/token-monitor/blob/v0.101.0/docs/API.md)
 
+## Screenshots
+
+The Android and Wear OS emulator screenshots show synthetic usage and quota data.
+
+<p align="center">
+  <img src="docs/assets/screenshots/phone-overview.png" width="230" alt="Android usage dashboard with costs and token trends" />
+  <img src="docs/assets/screenshots/wear-overview.png" width="170" alt="Usage dashboard on a round Wear OS watch" />
+</p>
+
+| Device | More screens |
+| --- | --- |
+| Android | [First launch](docs/assets/screenshots/phone-welcome.png) · [Quotas and balances](docs/assets/screenshots/phone-quotas.png) |
+| Wear OS | [Grouped quotas](docs/assets/screenshots/wear-quotas.png) · [Trends](docs/assets/screenshots/wear-trend.png) |
+
 ## Features
 
 - **Overview and widgets.** Add, remove, and drag cards in the overview. Pin up to four time filters. Select watched quotas by tool, account, and limit window, then choose remaining or used values with bars or text. Glance home-screen widgets use the same preferences.
@@ -37,46 +51,48 @@ The Wear OS settings can also read a valid pairing code from an image. The phone
 
 [Relay interface coverage and emulator setup](docs/RELAY.md)
 
+
 ## Quick start
 
-1. Download the `token-monitor-companion-android-v*.apk` for Android 11 or later. For a Wear OS watch, download `token-monitor-companion-wear-os-v*.apk` and install it via wireless debugging. Use `SHA256SUMS.txt` to verify the downloads. [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS wireless debugging](https://developer.android.com/training/wearables/get-started/debug-wifi)
-2. In the phone app, enter your Hub's HTTPS address and Hub Secret, then tap **Connect Hub** (连接 Hub). **Settings → Token Monitor Hub** shows connection status and lets you update the configuration.
+1. Install the Android APK on a phone running Android 11 or later. Install the separate Wear OS APK on the watch through wireless debugging. Compare the downloads with \`SHA256SUMS.txt\` on the release page. [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wireless debugging for Wear OS](https://developer.android.com/training/wearables/get-started/debug-wifi)
+2. Open the phone app and select **Connect an existing Hub** (连接现有 Hub). Enter its HTTPS URL and Secret. Select **View example** (查看示例) to explore first. Public Worker deployments can use **Worker public stats** under **Advanced options**.
+3. The dashboard opens after the first successful fetch. Add a watch now or skip it and use the phone on its own. Reopen the setup guide from **Settings → Hub details → Connection guide**.
 
-Both Release APKs share an application ID and release certificate. Use the same signing channel for in-place upgrades. Switching between Debug and Release requires uninstalling the differently signed build, which clears its local configuration.
-
-On the phone, open **Settings → Overview → Overview layout** (设置 → 总览 → 总览布局) to switch between **Standard** (普通) and **Compact** (紧凑). The app keeps your card selection and order. Open **Settings → About** (关于) to view the project links and check for a new stable release on GitHub.
+The Release APKs share a package ID and signing certificate. Updates signed with the same certificate install in place. Switching between Debug and Release requires uninstalling the existing app, which clears its local settings.
 
 ## Wear OS setup
 
-| Mode | How the watch gets data |
-| --- | --- |
-| **Phone sync** (手机同步) | The phone fetches Hub data and shares it with the watch using the Wear OS Data Layer or paired local Wi-Fi. |
-| **Direct** (独立直连) | The watch fetches the HTTPS Hub API using its own connection. |
+| Connection | Who reads the Hub | Requirement |
+| --- | --- | --- |
+| System phone sync | Phone app | System-paired devices with matching app signatures. |
+| Local phone sync | Phone app | Both devices can reach each other on the same Wi-Fi. |
+| Direct mode | Watch app | The watch can reach the Hub over its available network. |
 
-Session summaries cover Today and This Month when provided by the Hub. Synced titles are kept in phone memory. Wear OS shows a compact seven-day activity summary.
+### System phone sync
 
-### Sync usage from the phone over Wi-Fi
+1. Pair the devices in the phone's system watch companion. In Token Monitor on the watch, select **Get usage from phone** (从手机取数). On a configured watch, reopen it from **Settings → Connection and sync → Connection guide**.
+2. On the phone, open **Settings → Wear OS → Connect a watch → Get usage from phone**. Select **Find watch**, then bind the discovered device.
+3. The watch opens its dashboard when it receives the first snapshot. **Synced** (已同步) in the phone's watch detail means the watch acknowledged the snapshot. Cached data remains available during an interruption. [Wear OS Data Layer](https://developer.android.com/training/wearables/data/overview)
 
-On the watch, open **Settings → Connection and sync → Pair local phone sync** (配对局域网手机同步). On the phone, open **Settings → Wear OS → Pair local phone sync**, scan the watch code, then choose **Pair and start sync**. Both devices need to share a Wi-Fi network. The phone keeps a foreground sync service that can be stopped from its Wear OS settings. This pairing transfers a separate key for the watch, while the Hub credential stays on the phone.
+### Local phone sync
 
-After importing Hub credentials once, use the watch connection settings to switch between local phone sync and direct mode. Select **Enable system phone sync** (启用系统手机同步) in the same menu to return to Data Layer.
+1. Join the same reachable Wi-Fi on both devices. Under **Get usage from phone** on the watch, select **Pair local phone sync** (配对局域网手机同步).
+2. On the phone, open **Settings → Wear OS → Connect a watch → Get usage from phone → Use local sync**. Scan the code or open a valid QR image, then choose **Pair and start sync**.
+3. The phone provides snapshots while its foreground sync service is running. Start or stop the service and manage the watch under **Settings → Wear OS**.
 
-### Scan the QR code for direct mode
+### Direct mode and display settings
 
-1. Connect the phone and watch to the same Wi-Fi network and make sure they can reach each other.
-2. On the watch, open **Settings → Connection and sync → Import Hub from phone** (设置 → 连接与同步 → 从手机导入 Hub). Use the dashboard gear to open Settings.
-3. On the phone, open **Settings → Wear OS → Scan watch pairing code** (扫描手表配对码). Scan the watch QR code and tap **Send Hub configuration** (发送 Hub 配置).
-4. Wait for **Watch verified the Hub** (手表已验证 Hub). The watch saves the connection and enters direct mode. It can then fetch over its own network. Tap the dashboard timestamp to refresh and check **Local fetch** (本机取数) in connection settings.
+1. Choose **Watch fetches directly** (手表自己取数) in the watch's connection guide. Enter the Hub configuration on the watch or select **Import Hub from phone** (从手机导入 Hub).
+2. To import by QR, join the same reachable Wi-Fi on both devices. On the phone open **Settings → Wear OS → Connect a watch → Watch fetches directly**, scan the watch code and select **Send Hub configuration**. The watch verifies the Hub before confirming.
+3. For a system-bound watch, adjust quotas, chart options and OLED theme in **Display and live preview** in the phone's watch details. For a watch without system sync, use **Standalone watch display preset** and scan its display-setup QR code.
 
-The scan uses a two-minute, single-use code and an encrypted local Wi-Fi transfer. Android Keystore protects the saved Hub Secret on each device. A watch-only installation can enter the HTTPS address and Secret under **Configure Hub on watch** (本机配置 Hub).
+Pairing codes are valid for two minutes. Generate a fresh code on the watch if one expires. Configuration travels over an encrypted connection and the app protects stored Hub credentials with Android Keystore.
 
-### Use phone push or update watch display settings
+## Troubleshooting
 
-1. Pair the devices in Wear OS system settings and open Token Monitor on both. On the phone, open **Settings → Wear OS** and bind the watch. If the watch is already in direct mode after scanning, enable **Allow phone discovery** (允许手机发现) in its connection settings first.
-2. Choose **System phone sync** (系统手机同步) and check the watch's acknowledgement (已同步). Refresh on the watch to request a new fetch from the phone. The last snapshot remains available during disconnections and updates when the link returns. To use direct mode, send the Hub configuration from the bound watch's settings and select **Direct** after it is verified. [Data Layer overview](https://developer.android.com/training/wearables/data/overview)
-3. For a bound watch, use **Display and live preview** (显示与实时预览). On a standalone watch, open **Display settings → Import display settings from phone** (显示设置 → 从手机导入显示设置). Scan from **Standalone watch display preset** (独立手表显示预设) on the phone.
-
-While visible, the phone and a watch in direct mode listen for Hub events and refresh when new data arrives. In phone push mode, data item events update the watch. Periodic fetches cover Hubs without an event stream and refreshes scheduled in the background.
+- **Hub access denied.** Check the URL and Secret. For an open Worker deployment, enable **Worker public stats**.
+- **The phone cannot find a system-paired watch.** Open Token Monitor on the watch and enter **Get usage from phone**. Check that both apps have matching signatures, then retry discovery.
+- **Connected with cached data.** Check the phone fetch time and the watch receipt time in connection details. Direct mode shows the watch's own fetch time.
 
 ## Build and verify locally
 
