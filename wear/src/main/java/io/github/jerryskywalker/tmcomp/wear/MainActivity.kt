@@ -96,7 +96,8 @@ private fun WatchScreen() {
             Hub(credentials).refreshWhileVisible(300_000) { sync.tick() }
         }
     }
-    val lanLinked = view.localOnly && sync.hasLanLink()
+    val savedLan = sync.hasLanLink()
+    val lanLinked = view.localOnly && savedLan
     val phoneLan = lanLinked && config?.mode == Mode.PHONE && !config.paused
     LaunchedEffect(lifecycle, phoneLan) {
         if (phoneLan) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -107,14 +108,18 @@ private fun WatchScreen() {
         }
     }
     val showPhoneStatus = (usePhoneTransport || lanLinked) && (config?.mode == Mode.PHONE || connection)
-    LaunchedEffect(lifecycle, showPhoneStatus) {
+    LaunchedEffect(lifecycle, showPhoneStatus, usePhoneTransport, config?.mode) {
         if (!showPhoneStatus) {
             phoneConnected = null
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                phoneConnected = sync.phoneConnected()
+                val observed = sync.phoneConnected()
+                if (usePhoneTransport && config?.mode == Mode.PHONE && observed != phoneConnected) {
+                    phoneConnected = observed
+                    sync.receivePhoneUpdate()
+                } else phoneConnected = observed
                 delay(4_000)
             }
         }
@@ -135,9 +140,10 @@ private fun WatchScreen() {
             report?.state == WatchStatus.OFFLINE || error != null -> "更新失败"
             config?.mode == Mode.DIRECT -> "独立直连"
             phoneConnected == false -> "等待手机连接"
-            else -> "手机推送"
+            lanLinked -> "局域网手机同步"
+            else -> "系统手机同步"
         }
-        StopWatchDashboard(snapshot, config, status, ring, { connection = true }) { action { sync.tick(true) } }
+        StopWatchDashboard(snapshot, config, status, ring, { connection = true }) { action { sync.refresh() } }
         return
     }
     val listState = key(settingsPage) { rememberScalingLazyListState() }
@@ -164,10 +170,13 @@ private fun WatchScreen() {
                 }
                 WatchSettingsPage.CONNECTION -> {
                     item { Text(watchConnectionLabel(config, phoneConnected, lanLinked), color = MaterialTheme.colors.primary) }
+                    val systemIssue = view.wearIssue
                     val status = when {
                         busy -> "更新中"
                         config?.paused == true -> "已暂停"
                         report?.state == WatchStatus.NEEDS_PAIRING -> "等待 Hub 设置"
+                        config?.mode == Mode.PHONE && systemIssue != null -> systemIssue.label
+                        config?.mode == Mode.PHONE && phoneConnected == false -> "手机离线 · 使用缓存".takeIf { snapshot != null } ?: "等待手机连接"
                         config?.mode == Mode.PHONE && (error != null || report?.state == WatchStatus.OFFLINE) -> "手机暂不可达"
                         error != null || report?.state == WatchStatus.OFFLINE -> "Hub 暂不可达"
                         snapshot == null -> "等待用量快照"
@@ -180,14 +189,11 @@ private fun WatchScreen() {
                         val source = if (config?.mode == Mode.DIRECT) "本机取数" else "手机取数"
                         Text("$source ${localFetchClock(snapshot.retrievedAt)}", style = MaterialTheme.typography.caption1)
                     }
-                    if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.tick(true) } } }
-                    if (lanLinked || sync.link() == null) {
-                        if (config?.mode != Mode.PHONE) item {
-                            WatchMenuItem("使用手机同步", !busy) {
-                                if (lanLinked) action { sync.chooseLocalMode(Mode.PHONE) }
-                                else importing = WatchImportPurpose.PHONE
-                            }
-                        }
+                    if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.refresh() } } }
+                    if (savedLan && (config?.mode != Mode.PHONE || !lanLinked)) item {
+                        WatchMenuItem("使用局域网手机同步", !busy) { action { sync.chooseLocalMode(Mode.PHONE) } }
+                    }
+                    if (savedLan || sync.link() == null) {
                         if (config?.mode != Mode.DIRECT) item {
                             WatchMenuItem("使用独立直连", !busy) {
                                 if (hub != null) action { sync.chooseLocalMode(Mode.DIRECT) }
@@ -195,7 +201,7 @@ private fun WatchScreen() {
                             }
                         }
                     } else item { Text("系统配对的同步模式在手机 Wear OS 中设置", style = MaterialTheme.typography.caption2) }
-                    item { WatchMenuItem("配对手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
+                    item { WatchMenuItem("配对局域网手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
                     item { WatchMenuItem("从手机导入 Hub", !busy) { importing = WatchImportPurpose.HUB } }
                     if (config == null || config.mode == Mode.DIRECT || lanLinked) item {
                         WatchMenuItem("本机配置 Hub", !busy) {
@@ -210,8 +216,8 @@ private fun WatchScreen() {
                             }
                         }
                     }
-                    if (view.localOnly && !lanLinked) item {
-                        WatchMenuItem("允许手机发现", !busy) { action { sync.enablePhoneDiscovery() } }
+                    if (view.localOnly) item {
+                        WatchMenuItem("启用系统手机同步", !busy) { action { sync.enablePhoneDiscovery() } }
                     }
                     report?.hubOrigin?.let { address ->
                         item { Text(address, textAlign = TextAlign.Center, style = MaterialTheme.typography.caption2) }
@@ -279,9 +285,9 @@ private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?,
     null -> "等待配置 Hub 或绑定手机"
     Mode.DIRECT -> "独立直连"
     Mode.PHONE -> when (phoneConnected) {
-        true -> if (lan) "手机同步 · 局域网已连接" else "手机推送 · 已连接"
-        false -> "手机推送 · 等待连接"
-        null -> "手机推送"
+        true -> if (lan) "局域网手机同步 · 已连接" else "系统手机同步 · 已连接"
+        false -> if (lan) "局域网手机同步 · 等待连接" else "系统手机同步 · 等待连接"
+        null -> if (lan) "局域网手机同步" else "系统手机同步"
     }
 }
 

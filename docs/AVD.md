@@ -6,13 +6,21 @@
 2. 运行 `./scripts/local-ci.ps1`。使用 Android Studio Run 或 `adb install -r` 安装相应模块的 Debug APK。两端须由同一证书签名。
 3. 准备可从模拟器访问的 HTTPS Token Monitor Hub 或兼容 `GET /api/stats` 和 `GET /api/history` 的测试实例。使用系统配对相关场景时，在 Android Studio 通过 [Pair Wearable](https://developer.android.com/training/wearables/get-started/connect-phone) 完成系统配对。
 
+## 无共享 Wi‑Fi 的 Data Layer 验收
+
+使用装有 Google Play 和手表伴侣、已完成系统配对的手机 AVD，以及支持 `su 0` 的 Wear OS AVD。先打开两端 App，在手机 Wear OS 设置绑定手表并选择「系统手机同步」。让手机连接本机运行的官方 Node Relay 合成夹具。夹具和合成密钥的设置见 [Relay 测试环境](RELAY.md)。
+
+运行 `./scripts/wear-system-avd.ps1 -Phone <手机模拟器序列> -Wear <手表模拟器序列> -NodePort <本地 Node 端口>`。脚本关闭两端虚拟 Wi‑Fi，阻断手表外部网络，使用专用本地端口搭建与 Android Studio 等价的系统配对桥。它以新的合成快照验证隔离、断线缓存、自动恢复、回执、后台刷新和进程重开。已有其他用途的配对桥时请选用空闲宿主端口。脚本结束时恢复测试设备网络与映射。对 v0.11.0 加 `-Baseline` 可验证已有系统手机同步链路。
+
+系统配对桥的结果用于确认 Data Layer 应用逻辑。蓝牙无线传输另用模拟蓝牙验收。
+
 ## 验收清单
 
 | 场景 | 核对点 |
 | --- | --- |
 | 手机直连 | 手机填入测试 Hub 地址与 Secret，连接详情显示已连接。重启后配置保留。 |
 | 扫码导入 | 手机和手表使用可互访的 Wi‑Fi 网络。手表生成配对码，手机打开扫码相机并确认发送。手表成功取数后，手机收到确认。 |
-| 手机推送 | 手机在 Wear OS 页面发现并绑定手表，选择「手机推送」。手表显示手机使用的 Hub 数据，手机收到「已同步」回执。 |
+| 系统手机同步 | 手机在 Wear OS 页面发现并绑定手表，选择「系统手机同步」。手表显示手机使用的 Hub 数据，手机收到「已同步」回执。 |
 | 远程配置与模式切换 | 给手表下发另一套测试 Hub 配置。切换到独立直连，表上用量来自手表配置的 Hub。切回手机推送，表上用量切回手机使用的 Hub。 |
 | 手表独立刷新 | 让手表使用自己的网络，关闭手表蓝牙并停止手机 App。手动刷新后「本机取数」推进。真机额外验收电脑完全关机后刷新。 |
 | 断网恢复 | 独立直连模式下断开手表网络，确认缓存仍可查看。恢复网络后重新刷新。 |

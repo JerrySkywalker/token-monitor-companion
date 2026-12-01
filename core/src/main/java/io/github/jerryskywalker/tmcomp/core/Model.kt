@@ -247,6 +247,7 @@ data class Report(
     val hubOrigin: String? = null,
     val readings: List<Reading> = emptyList(),
     val ringProvider: String? = null,
+    val snapshotRevision: String? = null,
 )
 
 @Serializable
@@ -288,6 +289,7 @@ data class PhonePacket(
     val config: WatchConfig,
     val snapshot: Snapshot? = null,
     val detached: Boolean = false,
+    val sourceProfile: String? = null,
 )
 
 @Serializable
@@ -301,6 +303,12 @@ data class WatchPacket(
 
 @Serializable
 data class WatchHubSetup(val id: String, val binding: String, val hub: HubConnection)
+
+@Serializable
+data class PhoneRefreshRequest(val watchId: String, val binding: String)
+
+@Serializable
+data class PhoneRefreshReply(val revision: String? = null, val error: String? = null)
 
 @Serializable
 class WatchTransfer(

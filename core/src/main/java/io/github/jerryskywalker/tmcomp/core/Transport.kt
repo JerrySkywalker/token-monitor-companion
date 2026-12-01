@@ -2,23 +2,50 @@ package io.github.jerryskywalker.tmcomp.core
 
 import android.content.Context
 import android.net.Uri
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.wearable.DataItem
 import com.google.android.gms.wearable.DataClient
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import java.io.IOException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.serialization.Serializable
 
 const val FROM_PHONE = "/tmcomp/v2/phone/"
 const val PHONE_TRENDS = FROM_PHONE + "trend/"
 const val FROM_WATCH = "/tmcomp/v2/watch/"
 const val SET_WATCH_HUB = "/tmcomp/v2/watch-hub"
+const val REFRESH_PHONE = "/tmcomp/v2/refresh-phone"
+const val PHONE_SYNC_CAPABILITY = "tmcomp_phone_sync"
+const val WATCH_SYNC_CAPABILITY = "tmcomp_watch_sync"
 private const val PAYLOAD = "body"
+
+@Serializable
+enum class WearIssue(val label: String) {
+    UNAVAILABLE("Wear OS 系统同步不可用"),
+    TIMEOUT("系统连接检测超时"),
+    FAILED("系统连接暂不可用"),
+}
+
+class WearTimeout : IOException(WearIssue.TIMEOUT.label)
+
+fun wearIssue(error: Throwable): WearIssue = when {
+    error is WearTimeout -> WearIssue.TIMEOUT
+    error is ApiException && (error.statusCode == CommonStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED ||
+        error.statusCode == CommonStatusCodes.SERVICE_DISABLED ||
+        error.statusMessage.orEmpty().contains("API_UNAVAILABLE") ||
+        error.statusMessage.orEmpty().contains("Wearable.API is not available")) -> WearIssue.UNAVAILABLE
+    error is ApiException && error.statusCode == CommonStatusCodes.TIMEOUT -> WearIssue.TIMEOUT
+    else -> WearIssue.FAILED
+}
 
 data class Incoming(val node: String, val path: String, val body: String)
 
@@ -45,7 +72,7 @@ class Transport(context: Context) {
         } finally {
             buffer.release()
         }
-    }.orEmpty()
+    } ?: throw WearTimeout()
 
     suspend fun removeOwned(path: String) {
         withTimeoutOrNull(4_000) {
@@ -64,9 +91,18 @@ class Transport(context: Context) {
         return wireJson.decodeFromString<WatchHubResult>(reply.decodeToString())
     }
 
+    suspend fun refreshPhone(node: String, request: PhoneRefreshRequest): PhoneRefreshReply {
+        val reply = withTimeoutOrNull(30_000) {
+            Wearable.getMessageClient(context).sendRequest(
+                node, REFRESH_PHONE, wireJson.encodeToString(PhoneRefreshRequest.serializer(), request).encodeToByteArray(),
+            ).await()
+        } ?: throw WearTimeout()
+        return wireJson.decodeFromString<PhoneRefreshReply>(reply.decodeToString())
+    }
+
     suspend fun connectedNodes(): Set<String> = withTimeoutOrNull(4_000) {
         Wearable.getNodeClient(context).connectedNodes.await().map { it.id }.toSet()
-    }.orEmpty()
+    } ?: throw WearTimeout()
 
     fun updates(prefix: String) = callbackFlow {
         val listener = DataClient.OnDataChangedListener { events ->
@@ -82,9 +118,12 @@ class Transport(context: Context) {
             if (registered == true) {
                 trySend(Unit)
                 awaitClose { }
-            }
+            } else throw WearTimeout()
         } finally {
             registration.addOnSuccessListener { data.removeListener(listener) }
         }
-    }.conflate()
+    }.conflate().retryWhen { _, _ ->
+        delay(4_000)
+        true
+    }
 }

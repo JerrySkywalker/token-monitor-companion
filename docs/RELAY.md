@@ -30,7 +30,7 @@
 
 1. 运行 `scripts/local-ci.ps1`，为 Android 和 Wear OS 构建同签名 Debug APK。
 2. 准备官方 v0.101.0 源码（`78df916`），并安装 `worker/` 的锁定 npm 依赖。
-3. 设置测试变量 `TMCOMP_FIXTURE_SECRET`，运行 `node scripts/relay-fixture.cjs <官方源码目录> <本地临时输出目录>`。本地端口为官方 Node 17780 和运行在 Miniflare 的官方 Worker 17781。
+3. 设置测试变量 `TMCOMP_FIXTURE_SECRET`，运行 `node scripts/relay-fixture.cjs <官方源码目录> <本地临时输出目录>`。默认本地端口为官方 Node 17780 和运行在 Miniflare 的官方 Worker 17781。使用 `TMCOMP_NODE_PORT` 和 `TMCOMP_WORKER_PORT` 可另选空闲端口。
 4. 在 Android Studio 启动手机和 Wear OS AVD。Debug 构建可通过模拟器宿主入口 `10.0.2.2` 访问这些本地测试端口。
 5. `scripts/relay-avd-ui.ps1` 提供同签名覆盖、页面导航和 UI Automator 检查可用的辅助命令。脚本校验模拟器序列、镜像类型和启动状态。证据只使用合成数据与脱敏场景结果。
 6. 让两台测试 AVD 加入共享虚拟 Wi‑Fi 并确认各自的 IPv4 地址。若宿主使用代理，为本地 AVD 启动进程配置回环例外。`scripts/relay-avd-qr.ps1 -Phone <手机序列> -Wear <手表序列>` 验证已连接官方 Node 测试实例的手机，通过图片导入手表现场生成的一次性码。

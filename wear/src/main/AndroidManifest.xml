@@ -26,6 +26,10 @@
                 <action android:name="com.google.android.gms.wearable.REQUEST_RECEIVED" />
                 <data android:scheme="wear" android:host="*" android:path="/tmcomp/v2/watch-hub" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CAPABILITY_CHANGED" />
+                <data android:scheme="wear" android:host="*" android:path="/tmcomp_phone_sync" />
+            </intent-filter>
         </service>
     </application>
 </manifest>

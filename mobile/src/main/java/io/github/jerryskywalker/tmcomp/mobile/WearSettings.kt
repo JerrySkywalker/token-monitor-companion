@@ -18,11 +18,12 @@ import io.github.jerryskywalker.tmcomp.core.Mode
 import io.github.jerryskywalker.tmcomp.core.Reading
 import io.github.jerryskywalker.tmcomp.core.WatchConfig
 import io.github.jerryskywalker.tmcomp.core.WatchStatus
+import io.github.jerryskywalker.tmcomp.core.WearIssue
 import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.title
 
 @Composable
-internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean,
+internal fun WearPairingEntry(busy: Boolean, issue: WearIssue?, systemPeerCount: Int?,
     onScan: () -> Unit, onImage: () -> Unit, onPhoneLan: () -> Unit, onPhoneLanImage: () -> Unit) {
     SettingsHeading("添加手表")
     SettingsGroup {
@@ -36,10 +37,12 @@ internal fun WearPairingEntry(busy: Boolean, dataLayerUnavailable: Boolean,
         SettingsDivider()
         SettingRow("从图片配对手机同步", "选择仍有效的手机同步二维码", enabled = !busy, onClick = onPhoneLanImage)
     }
-    if (dataLayerUnavailable) {
-        Text("Wear OS 系统同步暂不可用。可使用局域网手机同步。", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val system = issue?.label ?: when (systemPeerCount) {
+        null -> "正在检测系统手机同步"
+        0 -> "等待系统配对或手表上线"
+        else -> "系统连接已就绪 · $systemPeerCount 个节点"
     }
+    Text(system, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -86,6 +89,7 @@ internal fun WatchSettings(
     watch: WatchConfig,
     connected: Boolean,
     readings: List<Reading>,
+    expectedRevision: String?,
     busy: Boolean,
     onChange: (WatchConfig) -> Unit,
     onHub: () -> Unit,
@@ -97,11 +101,12 @@ internal fun WatchSettings(
     var ringOpen by remember(watch.id) { mutableStateOf(false) }
     val report = watch.report?.takeIf { it.appliedVersion == watch.version && it.mode == watch.mode }
     val status = if (!connected) "手表未连接" else when (report?.state) {
-        WatchStatus.READY -> "已同步"
+        WatchStatus.READY -> if (watch.mode == Mode.PHONE && report.snapshotRevision != null &&
+            report.snapshotRevision != expectedRevision) "等待手表确认" else "已同步"
         WatchStatus.PAUSED -> "已暂停"
         WatchStatus.NEEDS_PAIRING -> "等待 Hub 设置"
         WatchStatus.WAITING -> "等待数据"
-        WatchStatus.OFFLINE -> "更新失败"
+        WatchStatus.OFFLINE -> if (report.snapshotAt != null) "手表使用缓存" else "更新失败"
         null -> "待手表确认"
     }
     val colors = MaterialTheme.colorScheme
@@ -116,14 +121,14 @@ internal fun WatchSettings(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(watch.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                report?.snapshotAt?.let {
+                (report?.snapshotRevision ?: report?.snapshotAt)?.let {
                     Text("最近同步 " + displayClock(it), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 val phoneLink = if (connected) "手机连接在线" else "手机连接离线"
                 Text("配置 v" + watch.version + " · " + phoneLink,
                     style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
-            SettingsStatus(status, connected && report?.state == WatchStatus.READY)
+            SettingsStatus(status, status == "已同步")
         }
     }
 
@@ -131,7 +136,7 @@ internal fun WatchSettings(
     SettingsHeading("同步方式")
     SettingsGroup {
         Column(Modifier.selectableGroup()) {
-            WatchModeChoice("手机推送", "由手机从 Hub 取数后转发用量",
+            WatchModeChoice("系统手机同步", "通过 Wear OS Data Layer 接收手机的用量",
                 selected = watch.mode == Mode.PHONE, enabled = !busy) {
                 if (watch.mode != Mode.PHONE) onChange(watch.copy(mode = Mode.PHONE))
             }

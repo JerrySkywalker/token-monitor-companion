@@ -649,7 +649,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         })
                     "wear", "watch" -> {
                         if (screen == "wear") {
-                            WearPairingEntry(busy, state.wearAvailable == false,
+                            WearPairingEntry(busy, state.wearIssue, state.systemPeerCount,
                                 onScan = { scanWatch() }, onImage = { pickWatchImage(WatchQrPurpose.HUB) },
                                 onPhoneLan = { scanWatch(WatchQrPurpose.PHONE) },
                                 onPhoneLanImage = { pickWatchImage(WatchQrPurpose.PHONE) })
@@ -681,7 +681,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         val watch = state.watches.firstOrNull { screen == "watch" && it.id == watchId }
                         watch?.let {
                             val readings = if (it.mode == Mode.DIRECT) it.report?.readings.orEmpty() else snapshot?.readings.orEmpty()
-                            WatchSettings(it, it.id in state.connected, readings, busy,
+                            WatchSettings(it, it.id in state.connected, readings, snapshot?.retrievedAt, busy,
                                 onChange = { next -> act { sync.edit(it, next) } },
                                 onHub = { watchHubParent = screen; watchId = it.id; screen = "watchHub" },
                                 onDisplay = { watchDisplayParent = screen; watchId = it.id; screen = "watchDisplay" },

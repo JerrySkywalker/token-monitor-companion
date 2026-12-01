@@ -1,6 +1,7 @@
 package io.github.jerryskywalker.tmcomp.mobile
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
@@ -12,7 +13,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.tasks.Task
+import com.google.android.gms.tasks.TaskCompletionSource
+import com.google.android.gms.wearable.CapabilityInfo
 import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.WearableListenerService
 import io.github.jerryskywalker.tmcomp.core.*
@@ -20,8 +23,12 @@ import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -47,7 +54,8 @@ data class PhoneState(
     val available: List<DiscoveredWatch> = emptyList(),
     val connected: List<String> = emptyList(),
     val usageError: String? = null,
-    val wearAvailable: Boolean? = null,
+    val wearIssue: WearIssue? = null,
+    val systemPeerCount: Int? = null,
     val quotaScope: String? = null,
     val subscriptions: SubscriptionState? = null,
 )
@@ -231,7 +239,7 @@ class PhoneSync(context: Context) {
         }
         if (BuildConfig.DEBUG && deliver) Log.d("TmCompDataLayer",
             "Connected nodes=${nodes.size}, watch items=${packets.size}, " +
-                "node error=${dataLayerError(peers.exceptionOrNull())}, inbox error=${dataLayerError(inbox.exceptionOrNull())}")
+                "node error=${peers.exceptionOrNull()?.let(::wearIssue)}, inbox error=${inbox.exceptionOrNull()?.let(::wearIssue)}")
         val watches = previous.watches.map { watch ->
             val link = link(watch.id) ?: return@map watch
             val latest = packets.asSequence().filter { (node, packet) ->
@@ -247,7 +255,8 @@ class PhoneSync(context: Context) {
         val delivered = previous.snapshot?.let { if (previous.usageError == null) it else it.copy(stale = true) }
         val connected = watches.filter { link(it.id)?.node in nodes }.map { it.id }
         save(previous.copy(watches = watches, available = available,
-            connected = connected, wearAvailable = peers.isSuccess && inbox.isSuccess))
+            connected = connected, systemPeerCount = peers.getOrNull()?.size,
+            wearIssue = (peers.exceptionOrNull() ?: inbox.exceptionOrNull())?.let(::wearIssue)))
         for (watch in watches) {
             if (!deliver && (watch.id !in connected || watch.id in previous.connected)) continue
             val connection = link(watch.id) ?: continue
@@ -298,8 +307,30 @@ class PhoneSync(context: Context) {
         configureWatchHub(watch, requireNotNull(storage.credentials()) { "请先配置手机的 Hub" })
     }
 
+    suspend fun refreshFromWatch(node: String, request: PhoneRefreshRequest): PhoneRefreshReply = mutex.withLock {
+        val watch = state().watches.firstOrNull { it.id == request.watchId }
+        val connection = link(request.watchId)
+        if (watch == null || connection == null || connection.node != node || connection.binding != request.binding ||
+            watch.mode != Mode.PHONE || watch.paused) return@withLock PhoneRefreshReply(error = "手机同步未启用")
+        if (storage.credentials() == null) return@withLock PhoneRefreshReply(error = "请在手机配置 Hub")
+        val now = SystemClock.elapsedRealtime()
+        val last = lastWatchRefresh[connection.binding]
+        if (last == null || now - last >= 5_000) {
+            lastWatchRefresh[connection.binding] = now
+            if (attempt { refreshLocked() }.isFailure) return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
+        }
+        val state = state()
+        if (state.usageError != null) return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
+        val snapshot = state.snapshot ?: return@withLock PhoneRefreshReply(error = "手机暂无可用快照")
+        send(watch, connection, snapshot)
+        PhoneRefreshReply(revision = snapshot.retrievedAt)
+    }
+
     suspend fun remove(watch: WatchConfig) = mutex.withLock {
-        link(watch.id)?.let { send(watch, it, null, detached = true) }
+        link(watch.id)?.let {
+            send(watch, it, null, detached = true)
+            lastWatchRefresh.remove(it.binding)
+        }
         storage.write<WatchLink>(LINK_PREFIX + watch.id, null)
         val local = state()
         save(local.copy(watches = local.watches.filterNot { it.id == watch.id },
@@ -325,7 +356,7 @@ class PhoneSync(context: Context) {
             attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(trends)) }
         }
         val payload = PhonePacket(link.binding, storage.credentials()?.origin.orEmpty(), watch.copy(report = null),
-            usage?.forWatch(watch.pinnedId), detached)
+            usage?.forWatch(watch.pinnedId), detached, sourceProfile = state().quotaScope)
         transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(payload))
         if (detached) attempt { transport.removeOwned(PHONE_TRENDS + watch.id) }
     }
@@ -333,6 +364,7 @@ class PhoneSync(context: Context) {
     companion object {
         private const val PERIODIC_NAME = "phone-usage"
         private val mutex = Mutex()
+        private val lastWatchRefresh = mutableMapOf<String, Long>()
         private val titles = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
         private val idPattern = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
         private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -348,10 +380,6 @@ class PhoneSync(context: Context) {
         }
     }
 }
-
-private fun dataLayerError(error: Throwable?) =
-    if (error is ApiException) error.message?.take(240) ?: "ApiException(${error.statusCode})"
-    else error?.javaClass?.simpleName
 
 private suspend inline fun <T> attempt(block: () -> T): Result<T> = try {
     Result.success(block())
@@ -379,5 +407,26 @@ class PhoneWearWorker(context: Context, parameters: WorkerParameters) : Coroutin
 class PhoneListener : WearableListenerService() {
     override fun onDataChanged(dataEvents: DataEventBuffer) {
         PhoneSync.enqueue(this)
+    }
+
+    override fun onCapabilityChanged(capabilityInfo: CapabilityInfo) {
+        if (capabilityInfo.name == WATCH_SYNC_CAPABILITY) PhoneSync.enqueue(this)
+    }
+
+    override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
+        if (path != REFRESH_PHONE || request.size > 1024) return null
+        val message = runCatching { wireJson.decodeFromString<PhoneRefreshRequest>(request.decodeToString()) }.getOrNull() ?: return null
+        val task = TaskCompletionSource<ByteArray>()
+        val context = applicationContext
+        scope.launch {
+            val reply = attempt { PhoneSync(context).refreshFromWatch(nodeId, message) }.getOrNull()
+                ?: PhoneRefreshReply(error = "手机暂时无法返回快照")
+            task.trySetResult(wireJson.encodeToString(reply).encodeToByteArray())
+        }
+        return task.task
+    }
+
+    private companion object {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

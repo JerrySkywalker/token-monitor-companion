@@ -15,6 +15,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
+import com.google.android.gms.wearable.CapabilityInfo
 import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.WearableListenerService
 import io.github.jerryskywalker.tmcomp.core.*
@@ -26,9 +27,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 
 internal const val WATCH_VIEW = "hub_watch_view"
@@ -44,6 +47,8 @@ data class WatchView(
     val error: String? = null,
     val phoneOrigin: String? = null,
     val localOnly: Boolean = false,
+    val phoneSourceProfile: String? = null,
+    val wearIssue: WearIssue? = null,
 )
 
 class WatchSync(context: Context) {
@@ -61,7 +66,9 @@ class WatchSync(context: Context) {
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
     suspend fun phoneConnected(): Boolean? {
-        if (hasLanLink()) return view().let { it.error == null && it.snapshot != null && it.config?.mode == Mode.PHONE }
+        val current = view()
+        if (current.localOnly && hasLanLink()) return current.error == null && current.snapshot != null &&
+            current.config?.mode == Mode.PHONE
         return link()?.let { it.node in checked { transport.connectedNodes() }.orEmpty() }
     }
 
@@ -81,7 +88,7 @@ class WatchSync(context: Context) {
         else require(storage.credentials() != null) { "请先导入手表 Hub 配置" }
         val current = view()
         val config = current.config ?: WatchConfig(id, label)
-        val same = config.mode == mode
+        val same = config.mode == mode && (mode == Mode.DIRECT || current.localOnly)
         save(current.copy(config = config.copy(mode = mode), localOnly = true,
             snapshot = current.snapshot.takeIf { same }, report = current.report.takeIf { same }, error = null))
         tickLocked(force = true)
@@ -98,6 +105,23 @@ class WatchSync(context: Context) {
     suspend fun tick(force: Boolean = false) = mutex.withLock { tickLocked(force) }
 
     suspend fun receivePhoneUpdate() = mutex.withLock { tickLocked(force = false, fetchDirect = false) }
+
+    suspend fun refresh() {
+        val current = view()
+        val connection = link()
+        if (current.localOnly || current.config?.mode != Mode.PHONE || current.config.paused || connection == null) {
+            tick(force = true)
+            return
+        }
+        val response = transport.refreshPhone(connection.node, PhoneRefreshRequest(id, connection.binding))
+        val revision = requireNotNull(response.revision) { response.error ?: "手机没有返回快照" }
+        tick(force = true)
+        val received = withTimeoutOrNull(8_000) {
+            changes().first { it.config?.mode == Mode.PHONE &&
+                it.snapshot?.retrievedAt?.let { at -> canApplyPhoneSnapshot(at, revision) } == true }
+        }
+        require(received != null) { "手机已刷新，等待用量快照送达" }
+    }
 
     private suspend fun tickLocked(force: Boolean, fetchDirect: Boolean = true) {
         val previous = view().config
@@ -130,7 +154,16 @@ class WatchSync(context: Context) {
                     }
                 } else {
                     stopDirect()
-                    publishStatus(if (current.snapshot == null) WatchStatus.WAITING else WatchStatus.READY, force)
+                    val nodes = try { transport.connectedNodes() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (failure: Exception) {
+                        save(current.copy(wearIssue = wearIssue(failure)))
+                        publishStatus(WatchStatus.OFFLINE, force)
+                        return
+                    }
+                    val connection = link()
+                    save(current.copy(wearIssue = null))
+                    publishStatus(systemPhoneStatus(connection?.node in nodes, current.snapshot), force)
                 }
             }
             credentials == null -> {
@@ -184,12 +217,14 @@ class WatchSync(context: Context) {
         if (previous != null && current.config != null && config.version < current.config.version) return
         if (previous == null) storage.write(LINK, PhoneLink(node, value.binding))
         val modeMatches = current.config?.mode == config.mode
-        val sameSource = config.mode == Mode.DIRECT || current.phoneOrigin == value.origin
+        val sameSource = config.mode == Mode.DIRECT ||
+            (current.phoneOrigin == value.origin && current.phoneSourceProfile == value.sourceProfile)
         val retained = current.snapshot.takeIf { modeMatches && sameSource }
         val provided = value.snapshot?.takeIf {
             config.mode == Mode.PHONE && !config.paused &&
-                (retained == null || newerThanOrEqual(it.retrievedAt, retained.retrievedAt))
+                canApplyPhoneSnapshot(it.retrievedAt, current.snapshot?.retrievedAt.takeIf { modeMatches })
         }
+        if (value.snapshot != null && provided == null && !sameSource && modeMatches && config.version == current.config?.version) return
         val base = provided ?: retained
         val trends = if (base != null && config.mode == Mode.PHONE && !config.paused) inbox
             .firstOrNull { it.node == node && it.path == PHONE_TRENDS + id }
@@ -205,12 +240,9 @@ class WatchSync(context: Context) {
             }
             else -> base
         }
-        save(current.copy(config = config, snapshot = snapshot, phoneOrigin = value.origin,
+        save(current.copy(config = config, snapshot = snapshot, phoneOrigin = value.origin, phoneSourceProfile = value.sourceProfile,
             error = current.error.takeIf { config.mode == Mode.DIRECT && modeMatches }))
     }
-
-    private fun newerThanOrEqual(next: String, prior: String): Boolean =
-        runCatching { !Instant.parse(next).isBefore(Instant.parse(prior)) }.getOrDefault(false)
 
     suspend fun configureHub(node: String, setup: WatchHubSetup): WatchHubResult = mutex.withLock {
         acceptPhoneData()
@@ -237,7 +269,13 @@ class WatchSync(context: Context) {
     }
 
     suspend fun enablePhoneDiscovery() = mutex.withLock {
-        save(view().copy(localOnly = false))
+        val current = view()
+        if (current.localOnly) {
+            val phone = current.config?.copy(mode = Mode.PHONE, paused = false)
+                ?: WatchConfig(id, label)
+            save(current.copy(localOnly = false, config = phone, snapshot = null, report = null, error = null,
+                phoneOrigin = null, phoneSourceProfile = null, wearIssue = null))
+        }
         tickLocked(force = true)
     }
 
@@ -296,14 +334,17 @@ class WatchSync(context: Context) {
         val current = view()
         val config = current.config ?: return
         val at = current.snapshot?.upstreamAt
+        val revision = current.snapshot?.retrievedAt
         val source = storage.credentials()?.origin
         val prior = current.report
         if (force || prior == null || prior.appliedVersion != config.version || prior.mode != config.mode ||
-            prior.state != status || prior.snapshotAt != at || prior.hubOrigin != source || prior.ringProvider != config.ringProvider) {
+            prior.state != status || prior.snapshotAt != at || prior.snapshotRevision != revision ||
+            prior.hubOrigin != source || prior.ringProvider != config.ringProvider) {
             val sequence = maxOf(storage.preferences.getLong(REPORT_SEQUENCE, 0), prior?.sequence ?: 0) + 1
             storage.preferences.edit().putLong(REPORT_SEQUENCE, sequence).apply()
             val readings = if (config.mode == Mode.DIRECT) current.snapshot?.readings.orEmpty().take(76) else emptyList()
-            save(current.copy(report = Report(config.version, sequence, config.mode, status, at, source, readings, config.ringProvider)))
+            save(current.copy(report = Report(config.version, sequence, config.mode, status, at, source, readings,
+                config.ringProvider, revision)))
         }
         publishPacket()
     }
@@ -380,6 +421,10 @@ class WatchPhoneWorker(context: Context, parameters: WorkerParameters) : Corouti
 class WatchListener : WearableListenerService() {
     override fun onDataChanged(dataEvents: DataEventBuffer) {
         WatchSync.enqueue(this)
+    }
+
+    override fun onCapabilityChanged(capabilityInfo: CapabilityInfo) {
+        if (capabilityInfo.name == PHONE_SYNC_CAPABILITY) WatchSync.enqueue(this)
     }
 
     override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {

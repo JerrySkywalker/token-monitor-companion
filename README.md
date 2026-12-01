@@ -57,9 +57,9 @@ Session summaries cover Today and This Month when provided by the Hub. Synced ti
 
 ### Sync usage from the phone over Wi-Fi
 
-On the watch, open **Settings → Connection and sync → Pair phone sync** (配对手机同步). On the phone, open **Settings → Wear OS → Pair local phone sync** (配对局域网手机同步), scan the watch code, then choose **Pair and start sync**. Both devices need to share a Wi-Fi network. The phone keeps a foreground sync service that can be stopped from its Wear OS settings. This pairing transfers a separate key for the watch, while the Hub credential stays on the phone.
+On the watch, open **Settings → Connection and sync → Pair local phone sync** (配对局域网手机同步). On the phone, open **Settings → Wear OS → Pair local phone sync**, scan the watch code, then choose **Pair and start sync**. Both devices need to share a Wi-Fi network. The phone keeps a foreground sync service that can be stopped from its Wear OS settings. This pairing transfers a separate key for the watch, while the Hub credential stays on the phone.
 
-After importing Hub credentials once, use the watch connection settings to switch between phone sync and direct mode. For an existing system Data Layer pairing, choose the mode on the phone.
+After importing Hub credentials once, use the watch connection settings to switch between local phone sync and direct mode. Select **Enable system phone sync** (启用系统手机同步) in the same menu to return to Data Layer.
 
 ### Scan the QR code for direct mode
 
@@ -73,7 +73,7 @@ The scan uses a two-minute, single-use code and an encrypted local Wi-Fi transfe
 ### Use phone push or update watch display settings
 
 1. Pair the devices in Wear OS system settings and open Token Monitor on both. On the phone, open **Settings → Wear OS** and bind the watch. If the watch is already in direct mode after scanning, enable **Allow phone discovery** (允许手机发现) in its connection settings first.
-2. Choose **Phone push** and check the watch's sync acknowledgement (已同步). For later switching to direct mode, send the Hub configuration from the bound watch's settings and select **Direct** after it is verified. Phone push requires the Wear OS Data Layer. [Data Layer overview](https://developer.android.com/training/wearables/data/overview)
+2. Choose **System phone sync** (系统手机同步) and check the watch's acknowledgement (已同步). Refresh on the watch to request a new fetch from the phone. The last snapshot remains available during disconnections and updates when the link returns. To use direct mode, send the Hub configuration from the bound watch's settings and select **Direct** after it is verified. [Data Layer overview](https://developer.android.com/training/wearables/data/overview)
 3. For a bound watch, use **Display and live preview** (显示与实时预览). On a standalone watch, open **Display settings → Import display settings from phone** (显示设置 → 从手机导入显示设置). Scan from **Standalone watch display preset** (独立手表显示预设) on the phone.
 
 While visible, the phone and a watch in direct mode listen for Hub events and refresh when new data arrives. In phone push mode, data item events update the watch. Periodic fetches cover Hubs without an event stream and refreshes scheduled in the background.

@@ -1,0 +1,225 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$Phone,
+    [Parameter(Mandatory)][string]$Wear,
+    [ValidateRange(1024,65535)][int]$BridgePort = 18792,
+    [ValidateRange(1024,65535)][int]$NodePort = 18780,
+    [switch]$Baseline
+)
+
+. "$PSScriptRoot/relay-avd-ui.ps1"
+AssertAvd $Phone mobile
+AssertAvd $Wear wear
+if (!$env:TMCOMP_FIXTURE_SECRET) { throw 'Set the local synthetic Relay fixture Secret' }
+if ($BridgePort -eq 5601 -or $BridgePort -eq $NodePort) { throw 'Use a dedicated bridge port' }
+if ((Avd $Wear shell su 0 id -u).Trim() -ne '0') { throw 'The Wear test AVD must support su 0' }
+$version = if ($Baseline) { '0.11.0' } else { '0.12.0' }
+foreach ($serial in $Phone, $Wear) {
+    if (!(Avd $serial shell dumpsys package $relayPackage | Select-String ('^\s*versionName=' + [regex]::Escape($version) + '$'))) {
+        throw "Expected version $version on the selected test pair"
+    }
+}
+
+function PairStatus($Serial) {
+    $raw = (Avd $Serial shell timeout 4s am broadcast -a com.google.android.gms.wearable.EMULATOR `
+        --es operation get-pairing-status) -join "`n"
+    $local = [regex]::Match($raw, 'Local:\[([a-zA-Z0-9_.-]{1,64})\]').Groups[1].Value
+    $peers = @([regex]::Matches($raw, 'Peer:\[([^,\]]+),true,true\]') | ForEach-Object { $_.Groups[1].Value })
+    @{ Local = $local; Peers = $peers }
+}
+
+function AwaitPair([bool]$Connected, [int]$Seconds = 60) {
+    $until = (Get-Date).AddSeconds($Seconds)
+    do {
+        $p = PairStatus $Phone
+        $w = PairStatus $Wear
+        if (!$p.Local -or !$w.Local) { throw 'An AVD did not expose a Google Wearable local node' }
+        $pLive = $w.Local -in $p.Peers
+        $wLive = $p.Local -in $w.Peers
+        if ($Connected -eq $pLive -and $Connected -eq $wLive) { return }
+        Start-Sleep -Seconds 1
+    } while ((Get-Date) -lt $until)
+    throw "Peer visibility did not transition to connected=$Connected"
+}
+
+function WatchRule($Family, $Action, $Rule) {
+    $position = if ($Action -eq '-I') { @('1') } else { @() }
+    Avd $Wear shell su 0 $Family -w 4 $Action OUTPUT @position @Rule
+}
+
+function Publish-Usage([long]$Tokens) {
+    $now = [DateTime]::UtcNow
+    $period = @{ totalTokens = $Tokens; costUsd = 0.1; clients = @{ codex = $Tokens } }
+    $body = @{
+        deviceId = 'fixture-system-sync'; hostname = 'Fixture sync'; updatedAt = $now.ToString('o')
+        syncUploadIntervalMs = 60000; today = $period; month = $period
+        periodWindows = @{ timeZone = 'UTC'; today = @{ key = $now.ToString('yyyy-MM-dd')
+            endsAt = $now.Date.AddDays(1).ToString('o') } }
+    } | ConvertTo-Json -Depth 7 -Compress
+    $reply = Invoke-RestMethod "$origin/api/ingest" -NoProxy -Method Post -Headers $auth `
+        -ContentType 'application/json' -Body $body
+    if (!$reply.ok) { throw 'Official Node Relay rejected the synthetic usage record' }
+    $stats = Invoke-RestMethod "$origin/api/stats" -NoProxy -Headers $auth
+    [string]$stats.periods.today.totalTokens
+}
+
+function Check-ReducedNetworks {
+    foreach ($serial in $Phone, $Wear) {
+        if ((Avd $serial shell cmd wifi status | Select-Object -First 1) -notmatch '(?i)disabled') {
+            throw 'The Wi-Fi radio is still on'
+        }
+    }
+    & $relayAdb -s $Wear shell "toybox nc -z -w 2 10.0.2.2 $NodePort" 2>$null
+    if (!$LASTEXITCODE) { throw 'The watch can still reach the official Relay fixture' }
+    & $relayAdb -s $Wear shell 'toybox nc -z -w 2 10.0.2.2 5601' 2>$null
+    if (!$LASTEXITCODE) { throw 'The watch can still reach the default emulator bridge' }
+    Avd $Wear shell 'toybox nc -z -w 2 127.0.0.1 5601'
+}
+
+function Open-Receipts {
+    RelayNav $Phone '设置'
+    RelayScrollFind $Phone 'Wear OS'
+    RelayTap $Phone 'Wear OS'
+    RelayScrollFind $Phone '已绑定手表'
+    $tree = RelayTree $Phone
+    $row = $tree.SelectNodes('//node[@text="已连接"]') | Select-Object -Last 1
+    if (!$row) { throw 'Connected system-bound watch is not shown on phone' }
+    RelayTapNode $Phone $row
+    RelayAwait $Phone '^已同步$' 40
+}
+
+function Open-PhoneOverview {
+    RelayOpen $Phone mobile
+    for ($i = 0; $i -lt 4; $i++) {
+        if ((RelayLabels $Phone) -contains '总览') {
+            RelayNav $Phone '总览'
+            return
+        }
+        Avd $Phone shell input keyevent KEYCODE_BACK
+    }
+    throw 'Configured phone overview is not available'
+}
+
+$origin = "http://127.0.0.1:$NodePort"
+$auth = @{ Authorization = 'Bearer ' + $env:TMCOMP_FIXTURE_SECRET }
+$health = Invoke-RestMethod "$origin/api/health" -NoProxy
+if ($health.runtime -ne 'node-hub') { throw 'Expected the official local Node fixture' }
+$phoneWifi = (Avd $Phone shell settings get global wifi_on).Trim() -in '1','3'
+$wearWifi = (Avd $Wear shell settings get global wifi_on).Trim() -in '1','3'
+$mobileOn = (Avd $Wear shell settings get global mobile_data).Trim() -eq '1'
+$wearAirplane = (Avd $Wear shell settings get global airplane_mode_on).Trim() -eq '1'
+
+$hostSocket = "tcp:$BridgePort"
+$forwards = @(Avd $Phone forward --list)
+$reverseMappings = @(Avd $Wear reverse --list)
+$expectedForward = "$Phone $hostSocket tcp:5601"
+$hasForward = $expectedForward -in $forwards
+$hasReverse = [bool]($reverseMappings -match ('^\S+ tcp:5601 ' + [regex]::Escape($hostSocket) + '\s*$'))
+if (!$hasForward -and (Get-NetTCPConnection -LocalPort $BridgePort -State Listen -ErrorAction SilentlyContinue)) {
+    throw 'Bridge port occupied by a different listener'
+}
+if (!$hasReverse -and ($reverseMappings -match '\btcp:5601\b')) { throw 'Watch reverse is owned by a different bridge' }
+
+$tag = "tmcomp-system-avd-$PID"
+$isolated = @('!', '-o', 'lo', '-m', 'comment', '--comment', $tag, '-j', 'REJECT')
+$offline = @('-o', 'lo', '-p', 'tcp', '--dport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'REJECT', '--reject-with', 'tcp-reset')
+$forward = $false
+$reverse = $false
+$v4 = $false
+$v6 = $false
+$cut = $false
+
+try {
+    if (!$hasForward) {
+        Avd $Phone forward --no-rebind $hostSocket tcp:5601
+        $forward = $true
+    }
+    $listener = @(Get-NetTCPConnection -LocalPort $BridgePort -State Listen)
+    if (!$listener -or ($listener.LocalAddress | Where-Object { $_ -notin '127.0.0.1', '::1' })) { throw 'Expected a loopback-only bridge' }
+    if (!$hasReverse) {
+        Avd $Wear reverse --no-rebind tcp:5601 $hostSocket
+        $reverse = $true
+    }
+    WatchRule iptables '-I' $isolated
+    $v4 = $true
+    WatchRule ip6tables '-I' $isolated
+    $v6 = $true
+    Avd $Phone shell svc wifi disable
+    Avd $Wear shell cmd connectivity airplane-mode enable | Out-Null
+    Avd $Wear shell svc wifi disable
+    Avd $Wear shell svc data disable
+    Avd $Wear shell am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection | Out-Null
+    AwaitPair $true
+    Check-ReducedNetworks
+    'PASS both Wi-Fi radios off, isolated system bridge live, watch Relay and default bridge unreachable'
+
+    Open-PhoneOverview
+    RelayOpen $Wear wear
+    $a = Publish-Usage 36
+    RelayAwait $Phone "^${a}$" 34
+    RelayAwait $Wear "^${a}$" 42
+    $label = if ($Baseline) { '^手机推送' } else { '^系统手机同步' }
+    RelayAwait $Wear $label 24
+    'PASS phone and watch display the initial official Relay revision'
+    if ($Baseline) { return }
+
+    WatchRule iptables '-I' $offline
+    $cut = $true
+    AwaitPair $false 75
+    $b = Publish-Usage 77
+    RelayAwait $Phone "^${b}$" 35
+    RelayAwait $Wear '^缓存|等待手机.*缓存' 28
+    RelayAwait $Wear "^${a}$" 22
+    if ($b -in (RelayLabels $Wear)) { throw 'Watch data advanced with all test transports cut' }
+    'PASS gap: phone advanced and watch retained the last snapshot'
+
+    $started = Get-Date
+    WatchRule iptables '-D' $offline
+    $cut = $false
+    AwaitPair $true 75
+    RelayAwait $Wear "^${b}$" 45
+    RelayAwait $Wear '^系统手机同步' 24
+    "PASS automatic reconnect and new snapshot after $([int]((Get-Date) - $started).TotalSeconds) seconds"
+    Open-Receipts
+    'PASS phone UI acknowledges the current watch snapshot revision'
+
+    Avd $Phone shell input keyevent KEYCODE_HOME
+    $c = Publish-Usage 119
+    RelayTap $Wear '刷新手表快照'
+    RelayAwait $Wear "^${c}$" 46
+    'PASS watch requested a new official Relay read while the phone UI was in the background'
+
+    Avd $Wear shell input keyevent KEYCODE_HOME
+    Open-PhoneOverview
+    $d = Publish-Usage 151
+    RelayAwait $Phone "^${d}$" 35
+    Open-Receipts
+    'PASS phone acknowledged the new revision while the watch UI was in the background'
+    Avd $Wear shell am force-stop $relayPackage
+    RelayOpen $Wear wear
+    RelayAwait $Wear "^${d}$" 30
+    RelayAwait $Wear '^系统手机同步' 24
+    'PASS application process restart retained the system binding and latest snapshot'
+} finally {
+    $phoneState = if ($phoneWifi) { 'enable' } else { 'disable' }
+    $wearState = if ($wearWifi) { 'enable' } else { 'disable' }
+    $dataState = if ($mobileOn) { 'enable' } else { 'disable' }
+    $airplaneState = if ($wearAirplane) { 'enable' } else { 'disable' }
+    $cleanup = @(
+        { if ($cut) { WatchRule iptables '-D' $offline } },
+        { if ($v6) { WatchRule ip6tables '-D' $isolated } },
+        { if ($v4) { WatchRule iptables '-D' $isolated } },
+        { if ($reverse) { Avd $Wear reverse --remove tcp:5601 } },
+        { if ($forward) { Avd $Phone forward --remove "tcp:$BridgePort" } },
+        { Avd $Wear shell cmd connectivity airplane-mode $airplaneState | Out-Null },
+        { Avd $Phone shell svc wifi $phoneState },
+        { Avd $Wear shell svc wifi $wearState },
+        { Avd $Wear shell svc data $dataState }
+    )
+    $errors = @()
+    foreach ($undo in $cleanup) {
+        try { & $undo }
+        catch { $errors += $_.Exception.Message }
+    }
+    if ($errors) { throw "Failed to restore the emulator test environment: $($errors -join ', ')" }
+}

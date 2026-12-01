@@ -29,7 +29,8 @@ if (!$env:ANDROID_HOME) {
 }
 Push-Location $root
 try {
-    $tasks = @(':core:testDebugUnitTest', ':mobile:testDebugUnitTest', ':mobile:lintDebug', ':wear:lintDebug', ':mobile:assembleDebug', ':wear:assembleDebug')
+    $tasks = @(':core:testDebugUnitTest', ':mobile:testDebugUnitTest', ':wear:testDebugUnitTest',
+        ':mobile:lintDebug', ':wear:lintDebug', ':mobile:assembleDebug', ':wear:assembleDebug')
     if ($Release) { $tasks += @(':mobile:assembleRelease', ':wear:assembleRelease') }
     Invoke-Checked (Join-Path $root 'gradlew.bat') (@('--console=plain', '--no-daemon') + $tasks)
 } finally {

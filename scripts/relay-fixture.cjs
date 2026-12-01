@@ -19,7 +19,13 @@ const date = offset => new Date(Date.now() + offset * dayMs).toISOString().slice
 const time = offset => new Date(Date.now() + offset).toISOString();
 const fixtureAccount = name => 'sha256:' + createHash('sha256').update('fixture-' + name).digest('hex');
 
-const port = { node: 17780, worker: 17781 };
+function testPort(value, fallback) {
+  const number = Number(value ?? fallback);
+  if (!Number.isInteger(number) || number < 1024 || number > 65535) throw new Error('Invalid fixture port');
+  return number;
+}
+const port = { node: testPort(process.env.TMCOMP_NODE_PORT, 17780), worker: testPort(process.env.TMCOMP_WORKER_PORT, 17781) };
+if (port.node === port.worker) throw new Error('Use distinct fixture ports');
 const endpoints = Object.fromEntries(Object.entries(port).map(([key, value]) => [key, 'http://127.0.0.1:' + value]));
 const stops = [];
 const { encodeFixedRangeSnapshot } = require(join(officialPath, 'src/shared/fixedRangeSync'));
