@@ -54,6 +54,8 @@ Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android
 
 ## 快速开始
 
+以下步骤对应 v0.13.0 的界面。安装旧版时，可查看对应发布标签中的 README。当前检出也可按下文的本地构建步骤安装。
+
 1. 在发布页下载 Android APK 并安装到 Android 11 或以上的手机。手表需要单独的 Wear OS APK，可通过无线调试安装。下载后用同页的 \`SHA256SUMS.txt\` 核对文件。 [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS 无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)
 2. 打开手机 App，点「连接现有 Hub」，填写 Hub 的 HTTPS 地址和 Secret。想先看界面时，可以点「查看示例」。公开 Worker 的用户可在「高级选项」开启「Worker 公开统计」。
 3. 验证成功后直接进入总览。可选择「添加手表」，也可点「稍后再说」。要重新查看引导，打开「设置 → Token Monitor Hub → 连接引导」。

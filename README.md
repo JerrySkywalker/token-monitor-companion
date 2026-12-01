@@ -54,6 +54,8 @@ The Wear OS settings can also read a valid pairing code from an image. The phone
 
 ## Quick start
 
+These steps follow the v0.13.0 screens. For an older release, use the README at that release's tag. The local build steps below also work for this checkout.
+
 1. Install the Android APK on a phone running Android 11 or later. Install the separate Wear OS APK on the watch through wireless debugging. Compare the downloads with \`SHA256SUMS.txt\` on the release page. [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wireless debugging for Wear OS](https://developer.android.com/training/wearables/get-started/debug-wifi)
 2. Open the phone app and select **Connect an existing Hub** (连接现有 Hub). Enter its HTTPS URL and Secret. Select **View example** (查看示例) to explore first. Public Worker deployments can use **Worker public stats** under **Advanced options**.
 3. The dashboard opens after the first successful fetch. Add a watch now or skip it and use the phone on its own. Reopen the setup guide from **Settings → Hub details → Connection guide**.
