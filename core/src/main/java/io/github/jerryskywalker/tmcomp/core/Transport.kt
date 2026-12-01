@@ -24,6 +24,7 @@ const val PHONE_TRENDS = FROM_PHONE + "trend/"
 const val FROM_WATCH = "/tmcomp/v2/watch/"
 const val SET_WATCH_HUB = "/tmcomp/v2/watch-hub"
 const val REFRESH_PHONE = "/tmcomp/v2/refresh-phone"
+const val PHONE_LINK_PROBE = "/tmcomp/v2/phone-link"
 const val PHONE_SYNC_CAPABILITY = "tmcomp_phone_sync"
 const val WATCH_SYNC_CAPABILITY = "tmcomp_watch_sync"
 private const val PAYLOAD = "body"
@@ -91,10 +92,16 @@ class Transport(context: Context) {
         return wireJson.decodeFromString<WatchHubResult>(reply.decodeToString())
     }
 
-    suspend fun refreshPhone(node: String, request: PhoneRefreshRequest): PhoneRefreshReply {
-        val reply = withTimeoutOrNull(30_000) {
+    suspend fun refreshPhone(node: String, request: PhoneRefreshRequest): PhoneRefreshReply =
+        callPhone(node, REFRESH_PHONE, request, 30_000)
+
+    suspend fun probePhone(node: String, request: PhoneRefreshRequest): Boolean =
+        callPhone(node, PHONE_LINK_PROBE, request, 3_000).error == null
+
+    private suspend fun callPhone(node: String, path: String, request: PhoneRefreshRequest, timeout: Long): PhoneRefreshReply {
+        val reply = withTimeoutOrNull(timeout) {
             Wearable.getMessageClient(context).sendRequest(
-                node, REFRESH_PHONE, wireJson.encodeToString(PhoneRefreshRequest.serializer(), request).encodeToByteArray(),
+                node, path, wireJson.encodeToString(PhoneRefreshRequest.serializer(), request).encodeToByteArray(),
             ).await()
         } ?: throw WearTimeout()
         return wireJson.decodeFromString<PhoneRefreshReply>(reply.decodeToString())

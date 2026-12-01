@@ -1,12 +1,19 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Phone,
-    [Parameter(Mandatory)][string]$Wear
+    [Parameter(Mandatory)][string]$Wear,
+    [string]$PhoneTokens = '645',
+    [string]$WatchTokens = $PhoneTokens,
+    [switch]$PhoneLan
 )
 . "$PSScriptRoot/relay-avd-ui.ps1"
 
 AssertAvd $Phone mobile
 AssertAvd $Wear wear
+$watchEntry = if ($PhoneLan) { '配对局域网手机同步' } else { '从手机导入 Hub' }
+$scanEntry = if ($PhoneLan) { '从图片配对手机同步' } else { '从图片识别配对码' }
+$submit = if ($PhoneLan) { '配对并启动同步' } else { '发送 Hub 配置' }
+$ack = if ($PhoneLan) { '^停止局域网同步$' } else { '^手表已验证 Hub$' }
 function AvdWifiAddress($Serial) {
     $address = (Avd $Serial shell 'ip -o -4 addr show wlan0') -join ''
     if ($address -match 'inet\s+([0-9.]+)/') { return $Matches[1] }
@@ -18,7 +25,7 @@ if ((AvdWifiAddress $Phone) -eq (AvdWifiAddress $Wear)) {
 
 Avd $Phone shell am force-stop $relayPackage
 RelayOpen $Phone mobile
-$null = RelayAwait $Phone '^645$' 18
+$null = RelayAwait $Phone ('^' + [regex]::Escape($PhoneTokens) + '$') 18
 RelayNav $Phone '设置'
 RelayScrollFind $Phone 'Wear OS' 5
 RelayTap $Phone 'Wear OS'
@@ -27,7 +34,7 @@ Avd $Wear shell am force-stop $relayPackage
 RelayOpen $Wear wear
 RelayTap $Wear '手表连接与外圈设置'
 RelayTap $Wear '连接与同步'
-RelayScrollFind $Wear '从手机导入 Hub' 6
+RelayScrollFind $Wear $watchEntry 6
 
 $directory = Join-Path $env:TEMP ('tmcomp-avd-qr-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $directory
@@ -36,7 +43,7 @@ $inputFile = Join-Path $directory 'qr-input.png'
 $capture = $null
 
 try {
-    RelayTap $Wear '从手机导入 Hub'
+    RelayTap $Wear $watchEntry
     $null = RelayAwait $Wear '^一次性手表配对码$' 14
     $node = RelayNodes (RelayTree $Wear) '一次性手表配对码' | Select-Object -First 1
     $box = @([regex]::Matches($node.GetAttribute('bounds'), '\d+') | ForEach-Object { [int]$_.Value })
@@ -62,14 +69,14 @@ try {
     Avd $Phone shell mkdir -p /sdcard/Download
     Avd $Phone push $inputFile $remote | Out-Null
     Avd $Phone shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$remote" | Out-Null
-    RelayTap $Phone '从图片识别配对码'
+    RelayTap $Phone $scanEntry
     $picture = (RelayTree $Phone).SelectNodes('//node[starts-with(@content-desc,"Photo taken on ")]') | Select-Object -First 1
     if (!$picture) { throw 'Expected the synthetic QR in the English AVD photo picker' }
     RelayTapNode $Phone $picture
-    $null = RelayAwait $Phone '^发送 Hub 配置$' 18
-    RelayTap $Phone '发送 Hub 配置'
-    $null = RelayAwait $Phone '^手表已验证 Hub$' 26
-    $null = RelayAwait $Wear '^645$' 20
+    $null = RelayAwait $Phone ('^' + [regex]::Escape($submit) + '$') 18
+    RelayTap $Phone $submit
+    $null = RelayAwait $Phone $ack 30
+    $null = RelayAwait $Wear ('^' + [regex]::Escape($WatchTokens) + '$') 25
     'PASS QR image import, encrypted transfer and live Wear read'
 } finally {
     Avd $Phone shell rm -f $remote | Out-Null

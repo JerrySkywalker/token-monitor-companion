@@ -290,6 +290,7 @@ data class PhonePacket(
     val snapshot: Snapshot? = null,
     val detached: Boolean = false,
     val sourceProfile: String? = null,
+    val supportsLinkProbe: Boolean = false,
 )
 
 @Serializable

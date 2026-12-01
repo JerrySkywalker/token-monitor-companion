@@ -307,6 +307,12 @@ class PhoneSync(context: Context) {
         configureWatchHub(watch, requireNotNull(storage.credentials()) { "请先配置手机的 Hub" })
     }
 
+    fun probeWatchLink(node: String, request: PhoneRefreshRequest): PhoneRefreshReply {
+        val connection = link(request.watchId)
+        return if (connection?.node == node && connection.binding == request.binding) PhoneRefreshReply()
+        else PhoneRefreshReply(error = "手表绑定已失效")
+    }
+
     suspend fun refreshFromWatch(node: String, request: PhoneRefreshRequest): PhoneRefreshReply = mutex.withLock {
         val watch = state().watches.firstOrNull { it.id == request.watchId }
         val connection = link(request.watchId)
@@ -356,7 +362,7 @@ class PhoneSync(context: Context) {
             attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(trends)) }
         }
         val payload = PhonePacket(link.binding, storage.credentials()?.origin.orEmpty(), watch.copy(report = null),
-            usage?.forWatch(watch.pinnedId), detached, sourceProfile = state().quotaScope)
+            usage?.forWatch(watch.pinnedId), detached, sourceProfile = state().quotaScope, supportsLinkProbe = true)
         transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(payload))
         if (detached) attempt { transport.removeOwned(PHONE_TRENDS + watch.id) }
     }
@@ -414,12 +420,15 @@ class PhoneListener : WearableListenerService() {
     }
 
     override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
-        if (path != REFRESH_PHONE || request.size > 1024) return null
+        if (path !in setOf(REFRESH_PHONE, PHONE_LINK_PROBE) || request.size > 1024) return null
         val message = runCatching { wireJson.decodeFromString<PhoneRefreshRequest>(request.decodeToString()) }.getOrNull() ?: return null
         val task = TaskCompletionSource<ByteArray>()
         val context = applicationContext
         scope.launch {
-            val reply = attempt { PhoneSync(context).refreshFromWatch(nodeId, message) }.getOrNull()
+            val reply = attempt {
+                val sync = PhoneSync(context)
+                if (path == PHONE_LINK_PROBE) sync.probeWatchLink(nodeId, message) else sync.refreshFromWatch(nodeId, message)
+            }.getOrNull()
                 ?: PhoneRefreshReply(error = "手机暂时无法返回快照")
             task.trySetResult(wireJson.encodeToString(reply).encodeToByteArray())
         }

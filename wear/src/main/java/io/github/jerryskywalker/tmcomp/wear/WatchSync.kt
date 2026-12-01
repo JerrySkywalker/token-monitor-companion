@@ -49,6 +49,7 @@ data class WatchView(
     val localOnly: Boolean = false,
     val phoneSourceProfile: String? = null,
     val wearIssue: WearIssue? = null,
+    val supportsLinkProbe: Boolean = false,
 )
 
 class WatchSync(context: Context) {
@@ -69,7 +70,14 @@ class WatchSync(context: Context) {
         val current = view()
         if (current.localOnly && hasLanLink()) return current.error == null && current.snapshot != null &&
             current.config?.mode == Mode.PHONE
-        return link()?.let { it.node in checked { transport.connectedNodes() }.orEmpty() }
+        val connection = link() ?: return null
+        return bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty())
+    }
+
+    private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>): Boolean {
+        if (connection.node !in nodes) return false
+        if (!view.supportsLinkProbe || view.config?.mode != Mode.PHONE || view.config.paused) return true
+        return checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
     }
 
     suspend fun configurePhoneLan(offer: PhoneLanOffer): WatchHubResult = mutex.withLock {
@@ -163,7 +171,8 @@ class WatchSync(context: Context) {
                     }
                     val connection = link()
                     save(current.copy(wearIssue = null))
-                    publishStatus(systemPhoneStatus(connection?.node in nodes, current.snapshot), force)
+                    val online = connection != null && bridgeOnline(current, connection, nodes)
+                    publishStatus(systemPhoneStatus(online, current.snapshot), force)
                 }
             }
             credentials == null -> {
@@ -241,6 +250,7 @@ class WatchSync(context: Context) {
             else -> base
         }
         save(current.copy(config = config, snapshot = snapshot, phoneOrigin = value.origin, phoneSourceProfile = value.sourceProfile,
+            supportsLinkProbe = value.supportsLinkProbe,
             error = current.error.takeIf { config.mode == Mode.DIRECT && modeMatches }))
     }
 
@@ -274,7 +284,7 @@ class WatchSync(context: Context) {
             val phone = current.config?.copy(mode = Mode.PHONE, paused = false)
                 ?: WatchConfig(id, label)
             save(current.copy(localOnly = false, config = phone, snapshot = null, report = null, error = null,
-                phoneOrigin = null, phoneSourceProfile = null, wearIssue = null))
+                phoneOrigin = null, phoneSourceProfile = null, wearIssue = null, supportsLinkProbe = false))
         }
         tickLocked(force = true)
     }

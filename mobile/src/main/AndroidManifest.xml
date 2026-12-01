@@ -37,6 +37,7 @@
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.REQUEST_RECEIVED" />
                 <data android:scheme="wear" android:host="*" android:path="/tmcomp/v2/refresh-phone" />
+                <data android:scheme="wear" android:host="*" android:path="/tmcomp/v2/phone-link" />
             </intent-filter>
         </service>
     </application>

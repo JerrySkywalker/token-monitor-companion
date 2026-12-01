@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Wear,
     [ValidateRange(1024,65535)][int]$BridgePort = 18792,
     [ValidateRange(1024,65535)][int]$NodePort = 18780,
+    [switch]$UseStudioBridge,
     [switch]$Baseline
 )
 
@@ -11,7 +12,8 @@ param(
 AssertAvd $Phone mobile
 AssertAvd $Wear wear
 if (!$env:TMCOMP_FIXTURE_SECRET) { throw 'Set the local synthetic Relay fixture Secret' }
-if ($BridgePort -eq 5601 -or $BridgePort -eq $NodePort) { throw 'Use a dedicated bridge port' }
+if ($UseStudioBridge) { $BridgePort = 5601 }
+if (($BridgePort -eq 5601 -and !$UseStudioBridge) -or $BridgePort -eq $NodePort) { throw 'Invalid bridge port' }
 if ((Avd $Wear shell su 0 id -u).Trim() -ne '0') { throw 'The Wear test AVD must support su 0' }
 $version = if ($Baseline) { '0.11.0' } else { '0.12.0' }
 foreach ($serial in $Phone, $Wear) {
@@ -39,12 +41,12 @@ function AwaitPair([bool]$Connected, [int]$Seconds = 60) {
         if ($Connected -eq $pLive -and $Connected -eq $wLive) { return }
         Start-Sleep -Seconds 1
     } while ((Get-Date) -lt $until)
-    throw "Peer visibility did not transition to connected=$Connected"
+    throw "Peer visibility expected connected=$Connected (phone=$pLive, watch=$wLive)"
 }
 
-function WatchRule($Family, $Action, $Rule) {
+function WatchRule($Family, $Action, $Rule, $Chain = 'OUTPUT') {
     $position = if ($Action -eq '-I') { @('1') } else { @() }
-    Avd $Wear shell su 0 $Family -w 4 $Action OUTPUT @position @Rule
+    Avd $Wear shell su 0 $Family -w 4 $Action $Chain @position @Rule
 }
 
 function Publish-Usage([long]$Tokens) {
@@ -64,16 +66,21 @@ function Publish-Usage([long]$Tokens) {
 }
 
 function Check-ReducedNetworks {
-    foreach ($serial in $Phone, $Wear) {
+    $requireDisabled = if ($UseStudioBridge) { @($Phone) } else { @($Phone, $Wear) }
+    foreach ($serial in $requireDisabled) {
         if ((Avd $serial shell cmd wifi status | Select-Object -First 1) -notmatch '(?i)disabled') {
             throw 'The Wi-Fi radio is still on'
         }
     }
     & $relayAdb -s $Wear shell "toybox nc -z -w 2 10.0.2.2 $NodePort" 2>$null
     if (!$LASTEXITCODE) { throw 'The watch can still reach the official Relay fixture' }
-    & $relayAdb -s $Wear shell 'toybox nc -z -w 2 10.0.2.2 5601' 2>$null
-    if (!$LASTEXITCODE) { throw 'The watch can still reach the default emulator bridge' }
-    Avd $Wear shell 'toybox nc -z -w 2 127.0.0.1 5601'
+    if ($UseStudioBridge) {
+        Avd $Wear shell 'toybox nc -z -w 2 10.0.2.2 5601'
+    } else {
+        & $relayAdb -s $Wear shell 'toybox nc -z -w 2 10.0.2.2 5601' 2>$null
+        if (!$LASTEXITCODE) { throw 'The watch can still reach the default emulator bridge' }
+        Avd $Wear shell 'toybox nc -z -w 2 127.0.0.1 5601'
+    }
 }
 
 function Open-Receipts {
@@ -108,6 +115,7 @@ $phoneWifi = (Avd $Phone shell settings get global wifi_on).Trim() -in '1','3'
 $wearWifi = (Avd $Wear shell settings get global wifi_on).Trim() -in '1','3'
 $mobileOn = (Avd $Wear shell settings get global mobile_data).Trim() -eq '1'
 $wearAirplane = (Avd $Wear shell settings get global airplane_mode_on).Trim() -eq '1'
+$watchBluetooth = (Avd $Wear shell settings get global bluetooth_on).Trim() -ne '0'
 
 $hostSocket = "tcp:$BridgePort"
 $forwards = @(Avd $Phone forward --list)
@@ -119,15 +127,23 @@ if (!$hasForward -and (Get-NetTCPConnection -LocalPort $BridgePort -State Listen
     throw 'Bridge port occupied by a different listener'
 }
 if (!$hasReverse -and ($reverseMappings -match '\btcp:5601\b')) { throw 'Watch reverse is owned by a different bridge' }
+if ($UseStudioBridge -and (!$hasForward -or $hasReverse)) { throw 'Expected the existing Studio host bridge and no watch reverse' }
 
 $tag = "tmcomp-system-avd-$PID"
 $isolated = @('!', '-o', 'lo', '-m', 'comment', '--comment', $tag, '-j', 'REJECT')
-$offline = @('-o', 'lo', '-p', 'tcp', '--dport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'REJECT', '--reject-with', 'tcp-reset')
+$allowBridge = @('-d', '10.0.2.2', '-p', 'tcp', '--dport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'ACCEPT')
+$bridgeDestination = if ($UseStudioBridge) { @('-d', '10.0.2.2') } else { @('-o', 'lo') }
+$bridgeSource = if ($UseStudioBridge) { @('-s', '10.0.2.2') } else { @('-i', 'lo') }
+$offline = $bridgeDestination + @('-p', 'tcp', '--dport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'REJECT', '--reject-with', 'tcp-reset')
+$offlineInput = $bridgeSource + @('-p', 'tcp', '--sport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'DROP')
 $forward = $false
 $reverse = $false
 $v4 = $false
 $v6 = $false
+$allow = $false
 $cut = $false
+$cutInput = $false
+$cutForward = $false
 
 try {
     if (!$hasForward) {
@@ -136,7 +152,7 @@ try {
     }
     $listener = @(Get-NetTCPConnection -LocalPort $BridgePort -State Listen)
     if (!$listener -or ($listener.LocalAddress | Where-Object { $_ -notin '127.0.0.1', '::1' })) { throw 'Expected a loopback-only bridge' }
-    if (!$hasReverse) {
+    if (!$hasReverse -and !$UseStudioBridge) {
         Avd $Wear reverse --no-rebind tcp:5601 $hostSocket
         $reverse = $true
     }
@@ -144,14 +160,22 @@ try {
     $v4 = $true
     WatchRule ip6tables '-I' $isolated
     $v6 = $true
+    if ($UseStudioBridge) {
+        WatchRule iptables '-I' $allowBridge
+        $allow = $true
+    }
     Avd $Phone shell svc wifi disable
-    Avd $Wear shell cmd connectivity airplane-mode enable | Out-Null
-    Avd $Wear shell svc wifi disable
-    Avd $Wear shell svc data disable
-    Avd $Wear shell am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection | Out-Null
+    Avd $Wear shell svc bluetooth disable
+    if (!$UseStudioBridge) {
+        Avd $Wear shell cmd connectivity airplane-mode enable | Out-Null
+        Avd $Wear shell svc wifi disable
+        Avd $Wear shell svc data disable
+        Avd $Wear shell am broadcast -a com.google.android.gms.wearable.EMULATOR --es operation refresh-emulator-connection | Out-Null
+    }
     AwaitPair $true
     Check-ReducedNetworks
-    'PASS both Wi-Fi radios off, isolated system bridge live, watch Relay and default bridge unreachable'
+    if ($UseStudioBridge) { 'PASS phone Wi-Fi off, only the verified Studio bridge reachable from the watch' }
+    else { 'PASS both Wi-Fi radios off, isolated system bridge live, watch Relay and default bridge unreachable' }
 
     Open-PhoneOverview
     RelayOpen $Wear wear
@@ -165,17 +189,27 @@ try {
 
     WatchRule iptables '-I' $offline
     $cut = $true
-    AwaitPair $false 75
+    WatchRule iptables '-I' $offlineInput INPUT
+    $cutInput = $true
+    Avd $Phone forward --remove $hostSocket
+    $cutForward = $true
     $b = Publish-Usage 77
     RelayAwait $Phone "^${b}$" 35
+    $check = if ($UseStudioBridge) { '10.0.2.2' } else { '127.0.0.1' }
+    & $relayAdb -s $Wear shell "toybox nc -z -w 2 $check 5601" 2>$null
+    if (!$LASTEXITCODE -and $UseStudioBridge) { throw 'The disabled bridge still accepts connections' }
     RelayAwait $Wear '^缓存|等待手机.*缓存' 28
     RelayAwait $Wear "^${a}$" 22
     if ($b -in (RelayLabels $Wear)) { throw 'Watch data advanced with all test transports cut' }
     'PASS gap: phone advanced and watch retained the last snapshot'
 
     $started = Get-Date
+    Avd $Phone forward --no-rebind $hostSocket tcp:5601
+    $cutForward = $false
     WatchRule iptables '-D' $offline
     $cut = $false
+    WatchRule iptables '-D' $offlineInput INPUT
+    $cutInput = $false
     AwaitPair $true 75
     RelayAwait $Wear "^${b}$" 45
     RelayAwait $Wear '^系统手机同步' 24
@@ -205,15 +239,20 @@ try {
     $wearState = if ($wearWifi) { 'enable' } else { 'disable' }
     $dataState = if ($mobileOn) { 'enable' } else { 'disable' }
     $airplaneState = if ($wearAirplane) { 'enable' } else { 'disable' }
+    $btState = if ($watchBluetooth) { 'enable' } else { 'disable' }
     $cleanup = @(
+        { if ($cutForward -and !$forward) { Avd $Phone forward --no-rebind $hostSocket tcp:5601 } },
         { if ($cut) { WatchRule iptables '-D' $offline } },
+        { if ($cutInput) { WatchRule iptables '-D' $offlineInput INPUT } },
         { if ($v6) { WatchRule ip6tables '-D' $isolated } },
+        { if ($allow) { WatchRule iptables '-D' $allowBridge } },
         { if ($v4) { WatchRule iptables '-D' $isolated } },
         { if ($reverse) { Avd $Wear reverse --remove tcp:5601 } },
-        { if ($forward) { Avd $Phone forward --remove "tcp:$BridgePort" } },
+        { if ($forward -and !$cutForward) { Avd $Phone forward --remove "tcp:$BridgePort" } },
         { Avd $Wear shell cmd connectivity airplane-mode $airplaneState | Out-Null },
         { Avd $Phone shell svc wifi $phoneState },
         { Avd $Wear shell svc wifi $wearState },
+        { Avd $Wear shell svc bluetooth $btState },
         { Avd $Wear shell svc data $dataState }
     )
     $errors = @()
