@@ -2,6 +2,7 @@ package io.github.jerryskywalker.tmcomp.wear
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.wear.tiles.TileService
 import androidx.work.Constraints
@@ -66,18 +67,32 @@ class WatchSync(context: Context) {
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
-    suspend fun phoneConnected(): Boolean? {
+    suspend fun phoneConnected(wasOnline: Boolean?): Boolean? = mutex.withLock {
         val current = view()
-        if (current.localOnly && hasLanLink()) return current.error == null && current.snapshot != null &&
+        if (current.localOnly && hasLanLink()) return@withLock current.error == null && current.snapshot != null &&
             current.config?.mode == Mode.PHONE
-        val connection = link() ?: return null
-        return bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty())
+        val connection = link() ?: return@withLock null
+        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty())
+        if (online && wasOnline != true && current.config?.mode == Mode.PHONE && !current.config.paused) {
+            acceptPhoneData()
+        }
+        val latest = view()
+        if (latest.config?.mode == Mode.PHONE && !latest.config.paused) {
+            val status = systemPhoneStatus(online, latest.snapshot)
+            if (latest.report?.state != status || latest.report.snapshotRevision != latest.snapshot?.retrievedAt) {
+                publishStatus(status)
+            }
+        }
+        online
     }
 
     private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>): Boolean {
         if (connection.node !in nodes) return false
         if (!view.supportsLinkProbe || view.config?.mode != Mode.PHONE || view.config.paused) return true
-        return checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
+        if (phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
+        val answered = checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
+        if (answered) phoneContact.record(connection, SystemClock.elapsedRealtime())
+        return answered
     }
 
     suspend fun configurePhoneLan(offer: PhoneLanOffer): WatchHubResult = mutex.withLock {
@@ -234,6 +249,9 @@ class WatchSync(context: Context) {
                 canApplyPhoneSnapshot(it.retrievedAt, current.snapshot?.retrievedAt.takeIf { modeMatches })
         }
         if (value.snapshot != null && provided == null && !sameSource && modeMatches && config.version == current.config?.version) return
+        if (provided != null && provided.retrievedAt != current.snapshot?.retrievedAt) {
+            phoneContact.record(PhoneLink(node, value.binding), SystemClock.elapsedRealtime())
+        }
         val base = provided ?: retained
         val trends = if (base != null && config.mode == Mode.PHONE && !config.paused) inbox
             .firstOrNull { it.node == node && it.path == PHONE_TRENDS + id }
@@ -398,6 +416,7 @@ class WatchSync(context: Context) {
         private const val SCHEDULE = "hub_schedule"
         private const val REPORT_SEQUENCE = "hub_report_sequence"
         private val mutex = Mutex()
+        private val phoneContact = RecentPhoneContact()
 
         fun enqueue(context: Context) {
             WorkManager.getInstance(context).enqueueUniqueWork("wear-phone-data", ExistingWorkPolicy.APPEND_OR_REPLACE,

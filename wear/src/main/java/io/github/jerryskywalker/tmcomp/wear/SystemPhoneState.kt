@@ -15,3 +15,14 @@ internal fun systemPhoneStatus(connected: Boolean, snapshot: Snapshot?): WatchSt
     snapshot.stale -> WatchStatus.OFFLINE
     else -> WatchStatus.READY
 }
+
+internal class RecentPhoneContact {
+    private var last: Pair<PhoneLink, Long>? = null
+
+    fun record(link: PhoneLink, atMillis: Long) {
+        last = link to atMillis
+    }
+
+    fun isRecent(link: PhoneLink, nowMillis: Long): Boolean =
+        last?.let { (source, atMillis) -> source == link && nowMillis - atMillis in 0 until 10_000 } == true
+}

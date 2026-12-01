@@ -115,11 +115,7 @@ private fun WatchScreen() {
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val observed = sync.phoneConnected()
-                if (usePhoneTransport && config?.mode == Mode.PHONE && observed != phoneConnected) {
-                    phoneConnected = observed
-                    sync.receivePhoneUpdate()
-                } else phoneConnected = observed
+                phoneConnected = sync.phoneConnected(phoneConnected)
                 delay(4_000)
             }
         }

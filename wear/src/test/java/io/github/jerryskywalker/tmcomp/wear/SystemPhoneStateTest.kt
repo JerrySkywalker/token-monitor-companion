@@ -28,4 +28,15 @@ class SystemPhoneStateTest {
         assertFalse(canApplyPhoneSnapshot(old, next))
         assertFalse(canApplyPhoneSnapshot("invalid", null))
     }
+
+    @Test fun authenticatedContactExpiresAndCannotCarryOverToAnotherBinding() {
+        val contact = RecentPhoneContact()
+        val phone = PhoneLink("device", "binding")
+        assertFalse(contact.isRecent(phone, 1000))
+        contact.record(phone, 1000)
+        assertTrue(contact.isRecent(phone, 1000))
+        assertTrue(contact.isRecent(phone, 10_999))
+        assertFalse(contact.isRecent(phone, 11_000))
+        assertFalse(contact.isRecent(phone.copy(binding = "new"), 1001))
+    }
 }
