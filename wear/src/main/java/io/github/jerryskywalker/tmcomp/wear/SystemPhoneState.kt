@@ -12,9 +12,10 @@ internal fun canApplyPhoneSnapshot(candidate: String, current: String?): Boolean
 internal fun systemPhoneStatus(connected: Boolean, snapshot: Snapshot?): WatchStatus = when {
     !connected -> if (snapshot == null) WatchStatus.WAITING else WatchStatus.OFFLINE
     snapshot == null -> WatchStatus.WAITING
-    snapshot.stale -> WatchStatus.OFFLINE
     else -> WatchStatus.READY
 }
+
+internal fun phoneStatusInterval(online: Boolean?) = if (online == true) 12_000L else 4_000L
 
 internal class RecentPhoneContact {
     private var last: Pair<PhoneLink, Long>? = null

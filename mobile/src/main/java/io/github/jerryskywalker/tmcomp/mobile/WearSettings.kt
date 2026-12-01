@@ -90,6 +90,7 @@ internal fun WatchSettings(
     connected: Boolean,
     readings: List<Reading>,
     expectedRevision: String?,
+    hubDataCached: Boolean,
     busy: Boolean,
     onChange: (WatchConfig) -> Unit,
     onHub: () -> Unit,
@@ -121,8 +122,14 @@ internal fun WatchSettings(
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(watch.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                (report?.snapshotRevision ?: report?.snapshotAt)?.let {
-                    Text("最近同步 " + displayClock(it), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                val details = if (watch.mode == Mode.PHONE) listOfNotNull(
+                    expectedRevision?.let { "手机取数 " + displayClock(it) },
+                    report?.snapshotReceivedAt?.let { "手表收到 " + displayClock(it) }
+                        ?: report?.snapshotRevision?.let { "手表确认的取数时间 " + displayClock(it) },
+                    "Hub 数据使用缓存".takeIf { hubDataCached },
+                ) else listOfNotNull(report?.snapshotRevision?.let { "手表取数 " + displayClock(it) })
+                details.forEach {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 val phoneLink = if (connected) "手机连接在线" else "手机连接离线"
                 Text("配置 v" + watch.version + " · " + phoneLink,

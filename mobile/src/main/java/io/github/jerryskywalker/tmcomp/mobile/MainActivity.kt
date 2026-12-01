@@ -681,7 +681,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         val watch = state.watches.firstOrNull { screen == "watch" && it.id == watchId }
                         watch?.let {
                             val readings = if (it.mode == Mode.DIRECT) it.report?.readings.orEmpty() else snapshot?.readings.orEmpty()
-                            WatchSettings(it, it.id in state.connected, readings, snapshot?.retrievedAt, busy,
+                            val hubDataCached = snapshot?.let { data ->
+                                data.stale || locallyStale(data.upstreamAt, data.freshnessMs) || state.usageError != null
+                            } == true
+                            WatchSettings(it, it.id in state.connected, readings, snapshot?.retrievedAt, hubDataCached, busy,
                                 onChange = { next -> act { sync.edit(it, next) } },
                                 onHub = { watchHubParent = screen; watchId = it.id; screen = "watchHub" },
                                 onDisplay = { watchDisplayParent = screen; watchId = it.id; screen = "watchDisplay" },

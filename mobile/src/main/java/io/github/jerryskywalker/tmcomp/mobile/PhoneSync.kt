@@ -166,7 +166,7 @@ class PhoneSync(context: Context) {
         }
     }
 
-    private suspend fun refreshLocked(stats: String? = null) {
+    private suspend fun refreshLocked(stats: String? = null, skipWatchDelivery: String? = null) {
         val credentials = storage.credentials()
         val previous = state()
         val hub = credentials?.let(::Hub)
@@ -185,7 +185,7 @@ class PhoneSync(context: Context) {
                     subscriptions = previous.subscriptions?.copy(stale = true)))
             }
         }
-        syncWatches()
+        syncWatches(skipWatchDelivery = skipWatchDelivery)
         usage?.getOrThrow()
     }
 
@@ -227,7 +227,7 @@ class PhoneSync(context: Context) {
 
     suspend fun observeWatches() = mutex.withLock { syncWatches(deliver = false) }
 
-    private suspend fun syncWatches(deliver: Boolean = true) {
+    private suspend fun syncWatches(deliver: Boolean = true, skipWatchDelivery: String? = null) {
         val previous = state()
         val peers = attempt { transport.connectedNodes() }
         val inbox = attempt { transport.items(FROM_WATCH) }
@@ -258,6 +258,7 @@ class PhoneSync(context: Context) {
             connected = connected, systemPeerCount = peers.getOrNull()?.size,
             wearIssue = (peers.exceptionOrNull() ?: inbox.exceptionOrNull())?.let(::wearIssue)))
         for (watch in watches) {
+            if (watch.id == skipWatchDelivery) continue
             if (!deliver && (watch.id !in connected || watch.id in previous.connected)) continue
             val connection = link(watch.id) ?: continue
             attempt { send(watch, connection, delivered) }
@@ -323,7 +324,10 @@ class PhoneSync(context: Context) {
         val last = lastWatchRefresh[connection.binding]
         if (last == null || now - last >= 5_000) {
             lastWatchRefresh[connection.binding] = now
-            if (attempt { refreshLocked() }.isFailure) return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
+            if (attempt { refreshLocked(skipWatchDelivery = watch.id) }.isFailure) {
+                attempt { send(watch, connection, state().snapshot?.copy(stale = true)) }
+                return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
+            }
         }
         val state = state()
         if (state.usageError != null) return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
@@ -364,6 +368,7 @@ class PhoneSync(context: Context) {
         val payload = PhonePacket(link.binding, storage.credentials()?.origin.orEmpty(), watch.copy(report = null),
             usage?.forWatch(watch.pinnedId), detached, sourceProfile = state().quotaScope, supportsLinkProbe = true)
         transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(payload))
+        if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "phone-packet")
         if (detached) attempt { transport.removeOwned(PHONE_TRENDS + watch.id) }
     }
 
@@ -405,6 +410,7 @@ class PhoneWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
 
 class PhoneWearWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
+        if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "phone-worker")
         PhoneSync(applicationContext).observeWatches()
         return Result.success()
     }

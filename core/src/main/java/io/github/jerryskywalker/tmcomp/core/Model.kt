@@ -248,6 +248,7 @@ data class Report(
     val readings: List<Reading> = emptyList(),
     val ringProvider: String? = null,
     val snapshotRevision: String? = null,
+    val snapshotReceivedAt: String? = null,
 )
 
 @Serializable

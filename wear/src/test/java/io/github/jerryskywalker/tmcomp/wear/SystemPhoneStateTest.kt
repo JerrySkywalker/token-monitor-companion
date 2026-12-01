@@ -17,8 +17,14 @@ class SystemPhoneStateTest {
     @Test fun disconnectedSnapshotRemainsCachedUntilAUsableSnapshotArrives() {
         assertEquals(WatchStatus.WAITING, systemPhoneStatus(false, null))
         assertEquals(WatchStatus.OFFLINE, systemPhoneStatus(false, snapshot))
-        assertEquals(WatchStatus.OFFLINE, systemPhoneStatus(true, snapshot.copy(stale = true)))
+        assertEquals(WatchStatus.READY, systemPhoneStatus(true, snapshot.copy(stale = true)))
         assertEquals(WatchStatus.READY, systemPhoneStatus(true, snapshot.copy(retrievedAt = next)))
+    }
+
+    @Test fun slowerPollingRequiresAnOnlinePhone() {
+        assertEquals(4_000L, phoneStatusInterval(null))
+        assertEquals(4_000L, phoneStatusInterval(false))
+        assertEquals(12_000L, phoneStatusInterval(true))
     }
 
     @Test fun duplicateRevisionIsIdempotentAndAnOlderOneCannotReplaceIt() {

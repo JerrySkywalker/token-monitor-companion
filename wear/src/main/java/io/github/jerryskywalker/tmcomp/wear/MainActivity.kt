@@ -116,7 +116,7 @@ private fun WatchScreen() {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 phoneConnected = sync.phoneConnected(phoneConnected)
-                delay(4_000)
+                delay(phoneStatusInterval(phoneConnected))
             }
         }
     }
@@ -132,7 +132,8 @@ private fun WatchScreen() {
         val status = when {
             busy -> "更新中"
             config?.paused == true -> "已暂停"
-            config?.mode == Mode.PHONE && report?.state == WatchStatus.OFFLINE -> "手机离线 · 使用缓存"
+            config?.mode == Mode.PHONE && (phoneConnected == false || report?.state == WatchStatus.OFFLINE) ->
+                "等待手机连接"
             report?.state == WatchStatus.OFFLINE || error != null -> "更新失败"
             config?.mode == Mode.DIRECT -> "独立直连"
             phoneConnected == false -> "等待手机连接"
@@ -184,6 +185,9 @@ private fun WatchScreen() {
                     if (snapshot != null) item {
                         val source = if (config?.mode == Mode.DIRECT) "本机取数" else "手机取数"
                         Text("$source ${localFetchClock(snapshot.retrievedAt)}", style = MaterialTheme.typography.caption1)
+                    }
+                    view.snapshotReceivedAt?.takeIf { config?.mode == Mode.PHONE }?.let { received ->
+                        item { Text("手表收到 " + localFetchClock(received), style = MaterialTheme.typography.caption1) }
                     }
                     if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.refresh() } } }
                     if (savedLan && (config?.mode != Mode.PHONE || !lanLinked)) item {
