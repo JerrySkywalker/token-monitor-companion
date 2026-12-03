@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.jerryskywalker.tmcomp"
         minSdk = 30
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.13.0"
+        versionCode = 20
+        versionName = "0.14.0-rc.1"
     }
     buildFeatures {
         compose = true
