@@ -57,6 +57,8 @@ class EmbeddedSnapshotTest {
         assertArrayEquals(bytes, EmbeddedSnapshotTransfer.reassemble(EmbeddedSnapshotTransfer.frames(bytes, 1, 23)))
         // A synthetic interoperability fixture that can also be read by the C++ simulator.
         println("EMBEDDED_SNAPSHOT_V1=${bytes.decodeToString()}")
+        val frames = EmbeddedSnapshotTransfer.frames(bytes, 0x1234, 247)
+        println("EMBEDDED_FRAMES_V1=${frames.joinToString(",") { it.toHexString() }}")
     }
 
     @Test fun snapshotBoundsAndInvalidNumbers() {
@@ -91,6 +93,19 @@ class EmbeddedSnapshotTest {
         assertArrayEquals(byteArrayOf(1, 1, 0x34, 0x12, 9, 0, 0x26, 0x39, 0xf4.toByte(), 0xcb.toByte()), frames[0])
         assertArrayEquals(byteArrayOf(1, 2, 0x34, 0x12, 0, 0) + "123456789".encodeToByteArray(), frames[1])
         assertArrayEquals(byteArrayOf(1, 3, 0x34, 0x12), frames[2])
+    }
+
+    @Test fun statusReportsOnlyAcceptedSnapshotsAndUnsignedRefreshCounter() {
+        val bytes = byteArrayOf(1, 1, 2, 0x34, 0x12, -2, -1, -1, -1)
+        val status = EmbeddedSnapshotTransfer.status(bytes)
+        assertTrue(status.phoneSource)
+        assertEquals(EmbeddedSnapshotTransfer.Receipt.APPLIED, status.receipt)
+        assertEquals(0x1234, status.sequence)
+        assertEquals(0xfffffffeL, status.refresh)
+        for (bad in listOf(bytes.copyOf(8), bytes.copyOf().also { it[0] = 2 },
+            bytes.copyOf().also { it[1] = 2 }, bytes.copyOf().also { it[2] = 4 })) {
+            assertThrows(IllegalArgumentException::class.java) { EmbeddedSnapshotTransfer.status(bad) }
+        }
     }
 
     @Test fun transferRespectsMtuAndRejectsMalformedSequences() {

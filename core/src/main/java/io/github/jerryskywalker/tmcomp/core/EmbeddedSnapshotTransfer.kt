@@ -2,11 +2,15 @@ package io.github.jerryskywalker.tmcomp.core
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder.LITTLE_ENDIAN
+import java.util.UUID
 import java.util.zip.CRC32
 
 /** Version 1 snapshot frames carried in acknowledged GATT writes. */
 object EmbeddedSnapshotTransfer {
     const val MAX_SNAPSHOT_BYTES = 8192
+    val SERVICE: UUID = UUID.fromString("8ab50001-b091-42fc-b54f-c04e09de9dac")
+    val DATA_WRITE: UUID = UUID.fromString("8ab50002-b091-42fc-b54f-c04e09de9dac")
+    val STATUS_READ: UUID = UUID.fromString("8ab50003-b091-42fc-b54f-c04e09de9dac")
     private const val VERSION = 1
     private const val START = 1
     private const val DATA = 2
@@ -15,6 +19,18 @@ object EmbeddedSnapshotTransfer {
     private const val START_SIZE = HEADER + 2 + 4
     private const val DATA_HEADER = HEADER + 2
     private const val MAX_WRITE_SIZE = 512
+
+    enum class Receipt { IDLE, PENDING, APPLIED, REJECTED }
+
+    data class Status(val phoneSource: Boolean, val receipt: Receipt, val sequence: Int, val refresh: Long)
+
+    fun status(bytes: ByteArray): Status {
+        require(bytes.size == 9 && bytes[0].toInt() == VERSION) { "Incompatible StopWatch status version" }
+        require(bytes[1].toInt() in 0..1 && bytes[2].toInt() in Receipt.entries.indices)
+        val tail = ByteBuffer.wrap(bytes, 3, 6).order(LITTLE_ENDIAN)
+        return Status(bytes[1].toInt() == 1, Receipt.entries[bytes[2].toInt()], tail.readU16(),
+            tail.int.toLong() and 0xffffffffL)
+    }
 
     fun frames(snapshot: ByteArray, sequence: Int, mtu: Int): List<ByteArray> {
         require(snapshot.size in 1..MAX_SNAPSHOT_BYTES)

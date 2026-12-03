@@ -390,6 +390,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         "collectorDiagnostics" -> "采集诊断"
         "collectorDetail" -> "设备详情"
         "wear", "watch" -> "Wear OS"
+        "embeddedWatch" -> "StopWatch"
         "watchConnect" -> "连接手表"
         "watchDisplay", "watchPreset" -> "手表显示设置"
         "server" -> "Hub 详情"
@@ -495,6 +496,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                 }
             } else {
                 when (screen) {
+                    "embeddedWatch" -> EmbeddedWatchSettings()
                     "overviewSettings" -> OverviewSettings(
                         overviewLayout,
                         onLayout = { next ->
@@ -870,6 +872,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                                 }
                             },
                             onWear = { screen = "wear" },
+                            onEmbeddedWatch = { screen = "embeddedWatch" },
                             onAbout = { screen = "about" },
                             onCurrency = { screen = "currency" },
                             onExport = { screen = "export" })

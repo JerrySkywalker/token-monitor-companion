@@ -45,6 +45,7 @@ internal fun SettingsHome(
     onCollectors: () -> Unit,
     onWidget: () -> Unit,
     onWear: () -> Unit,
+    onEmbeddedWatch: () -> Unit,
     onAbout: () -> Unit,
     onCurrency: () -> Unit,
     onExport: () -> Unit,
@@ -73,6 +74,9 @@ internal fun SettingsHome(
                 SettingsDivider()
                 SettingRow("Wear OS", if (watchCount == 0) "暂无已绑定手表" else "$watchCount 台已绑定",
                     R.drawable.settings_watch, onClick = onWear)
+                SettingsDivider()
+                SettingRow("StopWatch", "蓝牙同步 Token Monitor 数据", R.drawable.settings_watch,
+                    onClick = onEmbeddedWatch)
             }
         }
         SettingsGroup {
