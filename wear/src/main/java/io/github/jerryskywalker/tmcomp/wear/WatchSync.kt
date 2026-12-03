@@ -14,6 +14,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.android.gms.wearable.CapabilityInfo
@@ -28,7 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,6 +62,9 @@ data class WatchView(
 class WatchSync(context: Context) {
     private val context = context.applicationContext
     private val storage = DeviceStorage(context)
+    val hasGooglePlayServices by lazy {
+        GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(this.context) == ConnectionResult.SUCCESS
+    }
     private val transport by lazy { Transport(context) }
     private val label get() = Build.MODEL.take(70)
     private val id get() = storage.installationId
@@ -65,7 +72,7 @@ class WatchSync(context: Context) {
     fun view() = storage.read<WatchView>(WATCH_VIEW) ?: WatchView()
     fun changes() = storage.changes(WATCH_VIEW).map { view() }
     fun hubChanges() = storage.hubChanges()
-    fun phoneUpdates() = transport.updates(FROM_PHONE).catch { }
+    fun phoneUpdates() = flow { emitAll(transport.updates(FROM_PHONE)) }.catch { }
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
@@ -108,7 +115,7 @@ class WatchSync(context: Context) {
     }
 
     suspend fun chooseLocalMode(mode: Mode) = mutex.withLock {
-        require(hasLanLink() || link() == null) { "此手表的同步模式由手机管理" }
+        require(!hasGooglePlayServices || hasLanLink() || link() == null) { "此手表的同步模式由手机管理" }
         if (mode == Mode.PHONE) require(hasLanLink()) { "请先配对手机同步" }
         else require(storage.credentials() != null) { "请先导入手表 Hub 配置" }
         val current = view()
@@ -135,7 +142,7 @@ class WatchSync(context: Context) {
     suspend fun refresh() {
         val current = view()
         val connection = link()
-        if (current.localOnly || current.config?.mode != Mode.PHONE || current.config.paused || connection == null) {
+        if (!hasGooglePlayServices || current.localOnly || current.config?.mode != Mode.PHONE || current.config.paused || connection == null) {
             tick(force = true)
             return
         }
@@ -183,6 +190,10 @@ class WatchSync(context: Context) {
                         save(current.copy(error = "手机同步暂不可用", lanOnline = false))
                         publishStatus(WatchStatus.OFFLINE, force)
                     }
+                } else if (!hasGooglePlayServices) {
+                    stopDirect()
+                    save(current.copy(wearIssue = WearIssue.UNAVAILABLE))
+                    publishStatus(WatchStatus.OFFLINE, force)
                 } else {
                     stopDirect()
                     val nodes = try { transport.connectedNodes() }
@@ -225,7 +236,7 @@ class WatchSync(context: Context) {
     }
 
     private suspend fun acceptPhoneData() {
-        if (view().localOnly) return
+        if (!hasGooglePlayServices || view().localOnly) return
         val previous = link()
         val inbox = checked { transport.items(FROM_PHONE) }.orEmpty()
         val packet = inbox.asSequence()
@@ -295,7 +306,7 @@ class WatchSync(context: Context) {
 
     suspend fun configureLocalHub(hub: HubConnection, fromPhoneQr: Boolean = false) = mutex.withLock {
         val current = view()
-        val bound = link() != null
+        val bound = hasGooglePlayServices && link() != null
         val wasPhoneMode = current.config?.mode == Mode.PHONE
         require(!bound || !wasPhoneMode || fromPhoneQr || current.localOnly) { "请先切换到独立直连" }
         val config = (current.config ?: WatchConfig(id, label)).copy(mode = Mode.DIRECT)
@@ -306,6 +317,10 @@ class WatchSync(context: Context) {
 
     suspend fun enablePhoneDiscovery() = mutex.withLock {
         val current = view()
+        if (!hasGooglePlayServices) {
+            save(current.copy(wearIssue = WearIssue.UNAVAILABLE))
+            return@withLock
+        }
         if (current.config == null) {
             val issue = try {
                 transport.connectedNodes()
@@ -376,7 +391,7 @@ class WatchSync(context: Context) {
         storage.write<WatchView>(WATCH_VIEW, null)
         storage.preferences.edit().remove("installation").remove(REPORT_SEQUENCE).commit()
         stopDirect()
-        checked { transport.removeOwned(FROM_WATCH + unlinkedId) }
+        if (hasGooglePlayServices) checked { transport.removeOwned(FROM_WATCH + unlinkedId) }
     }
 
     private suspend fun publishStatus(status: WatchStatus, force: Boolean = false) {
@@ -401,7 +416,7 @@ class WatchSync(context: Context) {
 
     private suspend fun publishPacket() {
         val view = view()
-        if (view.localOnly) return
+        if (!hasGooglePlayServices || view.localOnly) return
         val binding = link()?.binding
         val packet = WatchPacket(id, label, binding, view.report.takeIf { binding != null },
             view.config?.copy(report = null).takeIf { binding == null })

@@ -3,6 +3,7 @@ package io.github.jerryskywalker.tmcomp.wear
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.WindowManager
@@ -25,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
+import androidx.wear.compose.foundation.rotary.RotaryScrollableDefaults
 import androidx.wear.compose.material.*
 import io.github.jerryskywalker.tmcomp.core.*
 import java.time.Instant
@@ -93,7 +95,7 @@ private fun WatchScreen() {
     val activePage = if (config == null && settingsPage == WatchSettingsPage.HOME) WatchSettingsPage.SETUP else settingsPage
     LaunchedEffect(sync) { sync.changes().collect { view = it } }
     LaunchedEffect(sync) { sync.hubChanges().collect { hub = it } }
-    val usePhoneTransport = !view.localOnly
+    val usePhoneTransport = sync.hasGooglePlayServices && !view.localOnly
     LaunchedEffect(lifecycle, usePhoneTransport) {
         if (!usePhoneTransport) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -164,12 +166,14 @@ private fun WatchScreen() {
         return
     }
     val listState = key(activePage) { rememberScalingLazyListState() }
+    val rotaryHaptics = remember(context) { supportsRotaryHaptics(context) }
     val backdrop = if (importing == null) Modifier else Modifier.blur(8.dp)
     Scaffold(modifier = backdrop, timeText = { TimeText() }, positionIndicator = { PositionIndicator(scalingLazyListState = listState) }) {
         ScalingLazyColumn(
             modifier = Modifier.fillMaxSize(), state = listState,
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 32.dp),
             autoCentering = null,
+            rotaryScrollableBehavior = RotaryScrollableDefaults.behavior(listState, hapticFeedbackEnabled = rotaryHaptics),
         ) {
             item { Text(activePage.label, style = MaterialTheme.typography.title3, textAlign = TextAlign.Center) }
             if (activePage != WatchSettingsPage.HOME && !(activePage == WatchSettingsPage.SETUP && config == null)) {
@@ -184,16 +188,20 @@ private fun WatchScreen() {
                     item {
                         WatchMenuItem("从手机取数", !busy) {
                             settingsPage = WatchSettingsPage.SETUP_PHONE
-                            action { sync.enablePhoneDiscovery() }
+                            if (sync.hasGooglePlayServices) action { sync.enablePhoneDiscovery() }
                         }
                     }
                     item { WatchMenuItem("手表自己取数", !busy) { settingsPage = WatchSettingsPage.SETUP_DIRECT } }
                 }
                 WatchSettingsPage.SETUP_PHONE -> {
-                    item { SetupHint("先在手机完成系统配对，再从 Token Monitor → 设置 → Wear OS 绑定这块手表。") }
-                    item { SetupHint(view.wearIssue?.label ?: if (sync.link() == null) "等待手机 App 绑定" else
-                        if (snapshot == null) "等待首份用量快照" else "已收到手机用量") }
-                    item { WatchMenuItem("重新查找手机", !busy) { action { sync.enablePhoneDiscovery() } } }
+                    if (sync.hasGooglePlayServices) {
+                        item { SetupHint("先在手机完成系统配对，再从 Token Monitor → 设置 → Wear OS 绑定这块手表。") }
+                        item { SetupHint(view.wearIssue?.label ?: if (sync.link() == null) "等待手机 App 绑定" else
+                            if (snapshot == null) "等待首份用量快照" else "已收到手机用量") }
+                        item { WatchMenuItem("重新查找手机", !busy) { action { sync.enablePhoneDiscovery() } } }
+                    } else {
+                        item { SetupHint(WearIssue.UNAVAILABLE.label) }
+                    }
                     item { SetupHint("同一 Wi‑Fi 下也可以扫二维码。") }
                     item { WatchMenuItem("配对局域网手机同步", !busy) { importing = WatchImportPurpose.PHONE } }
                 }
@@ -224,7 +232,7 @@ private fun WatchScreen() {
                 }
                 WatchSettingsPage.CONNECTION -> {
                     item { Text(watchConnectionLabel(config, phoneConnected, lanLinked), color = MaterialTheme.colors.primary) }
-                    val systemIssue = view.wearIssue
+                    val systemIssue = if (!sync.hasGooglePlayServices && !view.localOnly) WearIssue.UNAVAILABLE else view.wearIssue
                     val status = when {
                         busy -> "更新中"
                         config?.paused == true -> "已暂停"
@@ -250,7 +258,7 @@ private fun WatchScreen() {
                     if (savedLan && (config?.mode != Mode.PHONE || !lanLinked)) item {
                         WatchMenuItem("使用局域网手机同步", !busy) { action { sync.chooseLocalMode(Mode.PHONE) } }
                     }
-                    if (savedLan || sync.link() == null) {
+                    if (savedLan || !sync.hasGooglePlayServices || sync.link() == null) {
                         if (config?.mode != Mode.DIRECT) item {
                             WatchMenuItem("使用独立直连", !busy) {
                                 if (hub != null) action { sync.chooseLocalMode(Mode.DIRECT) }
@@ -259,7 +267,7 @@ private fun WatchScreen() {
                         }
                     } else item { Text("系统配对的同步模式在手机 Wear OS 中设置", style = MaterialTheme.typography.caption2) }
                     item { WatchMenuItem("连接引导", !busy) { settingsPage = WatchSettingsPage.SETUP } }
-                    if (view.localOnly) item {
+                    if (view.localOnly && sync.hasGooglePlayServices) item {
                         WatchMenuItem("启用系统手机同步", !busy) { action { sync.enablePhoneDiscovery() } }
                     }
                     report?.hubOrigin?.let { address ->
@@ -317,6 +325,19 @@ private fun WatchScreen() {
             settingsPage = WatchSettingsPage.HOME
             error = null
         }
+    }
+}
+
+private fun supportsRotaryHaptics(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+    // Wear Compose selects Wear SDK haptics on API 34+ watches, including firmware with a partial Wear SDK.
+    return try {
+        Class.forName("com.google.wear.input.WearHapticFeedbackConstants", false, context.classLoader)
+        true
+    } catch (_: ClassNotFoundException) {
+        false
+    } catch (_: LinkageError) {
+        false
     }
 }
 
