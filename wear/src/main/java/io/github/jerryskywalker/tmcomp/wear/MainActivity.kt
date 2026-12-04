@@ -15,6 +15,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Color
@@ -92,6 +93,7 @@ private fun WatchScreen() {
     val ring = config?.ringProvider
     val report = view.report
     val snapshot = view.snapshot
+    val displayedCollectors = view.collectorsForDisplay(hub)
     val activePage = if (config == null && settingsPage == WatchSettingsPage.HOME) WatchSettingsPage.SETUP else settingsPage
     LaunchedEffect(sync) { sync.changes().collect { view = it } }
     LaunchedEffect(sync) { sync.hubChanges().collect { hub = it } }
@@ -138,6 +140,7 @@ private fun WatchScreen() {
     fun backFromSettings() {
         when (settingsPage) {
             WatchSettingsPage.RING -> settingsPage = WatchSettingsPage.DISPLAY
+            WatchSettingsPage.COLLECTORS -> settingsPage = WatchSettingsPage.DISPLAY
             WatchSettingsPage.SETUP_PHONE, WatchSettingsPage.SETUP_DIRECT -> settingsPage = WatchSettingsPage.SETUP
             WatchSettingsPage.SETUP -> settingsPage = WatchSettingsPage.HOME
             WatchSettingsPage.HOME -> if (snapshot != null) connection = false
@@ -159,7 +162,7 @@ private fun WatchScreen() {
             lanLinked -> "局域网手机同步"
             else -> "系统手机同步"
         }
-        StopWatchDashboard(snapshot, config, status, ring, {
+        StopWatchDashboard(snapshot.copy(collectors = displayedCollectors), config, status, ring, {
             settingsPage = WatchSettingsPage.HOME
             connection = true
         }) { action { sync.refresh() } }
@@ -275,6 +278,9 @@ private fun WatchScreen() {
                     }
                 }
                 WatchSettingsPage.DISPLAY -> {
+                    if (config?.mode == Mode.DIRECT && hub != null) item {
+                        WatchMenuItem("设备顺序", !busy) { settingsPage = WatchSettingsPage.COLLECTORS }
+                    }
                     if (config != null && (view.localOnly || sync.link() == null)) item {
                         WatchMenuItem("从手机导入显示设置", !busy) { importing = WatchImportPurpose.DISPLAY }
                     }
@@ -302,6 +308,30 @@ private fun WatchScreen() {
                     snapshot?.readings.orEmpty().filter { it.kind == "quota" }.distinctBy { it.toolKey }.forEach { row ->
                         item { WatchMenuItem(row.provider + if (ring == row.toolKey) " ✓" else "", !busy) { action { sync.changeRing(row.toolKey) } } }
                     }
+                }
+                WatchSettingsPage.COLLECTORS -> {
+                    val connectionHub = hub
+                    if (config?.mode == Mode.DIRECT && connectionHub != null) {
+                        if (displayedCollectors.isEmpty()) item { SetupHint("等待设备上报") }
+                        item {
+                            WatchMenuItem("恢复 Hub 顺序", !busy) {
+                                action { sync.resetDirectCollectorOrder(connectionHub) }
+                            }
+                        }
+                        displayedCollectors.forEachIndexed { index, collector ->
+                            item(key = collector.key) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(collector.label, textAlign = TextAlign.Center, maxLines = 2)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CompactChip(onClick = { action { sync.moveDirectCollector(connectionHub, collector.key, -1) } },
+                                            enabled = !busy && index > 0, label = { Text("上移") })
+                                        CompactChip(onClick = { action { sync.moveDirectCollector(connectionHub, collector.key, 1) } },
+                                            enabled = !busy && index < displayedCollectors.lastIndex, label = { Text("下移") })
+                                    }
+                                }
+                            }
+                        }
+                    } else item { SetupHint("设备顺序跟随手机") }
                 }
                 WatchSettingsPage.MANAGE -> if (config != null) item {
                     WatchMenuItem("清除配置", !busy) {
@@ -342,7 +372,7 @@ private fun supportsRotaryHaptics(context: Context): Boolean {
 }
 
 private enum class WatchSettingsPage(val label: String) {
-    HOME("设置"), CONNECTION("连接与同步"), DISPLAY("显示设置"), RING("外圈来源"), MANAGE("管理"),
+    HOME("设置"), CONNECTION("连接与同步"), DISPLAY("显示设置"), RING("外圈来源"), COLLECTORS("设备顺序"), MANAGE("管理"),
     SETUP("连接手表"), SETUP_PHONE("系统手机同步"), SETUP_DIRECT("手表自己取数"),
 }
 

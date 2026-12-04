@@ -1,8 +1,13 @@
 package io.github.jerryskywalker.tmcomp.wear
 
 import io.github.jerryskywalker.tmcomp.core.Period
+import io.github.jerryskywalker.tmcomp.core.Collector
+import io.github.jerryskywalker.tmcomp.core.HubConnection
+import io.github.jerryskywalker.tmcomp.core.Mode
 import io.github.jerryskywalker.tmcomp.core.Snapshot
+import io.github.jerryskywalker.tmcomp.core.WatchConfig
 import io.github.jerryskywalker.tmcomp.core.WatchStatus
+import io.github.jerryskywalker.tmcomp.core.wireJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -33,6 +38,24 @@ class SystemPhoneStateTest {
         assertTrue(canApplyPhoneSnapshot(next, old))
         assertFalse(canApplyPhoneSnapshot(old, next))
         assertFalse(canApplyPhoneSnapshot("invalid", null))
+    }
+
+    @Test fun directCollectorOrderKeepsMissingRowsAndLeavesPhoneOrderAuthoritative() {
+        val hub = HubConnection("https://first.invalid", "fixture")
+        val other = HubConnection("https://second.invalid", "fixture")
+        val collectors = listOf("a", "b", "c").map { Collector(it, it, Period(), Period()) }
+        val direct = WatchConfig("watch", "Fixture Wear", mode = Mode.DIRECT)
+        val initial = WatchView(config = direct, snapshot = snapshot.copy(collectors = collectors))
+        val saved = initial.withDirectCollectorMove(hub, "b", -1)
+        val missing = saved.copy(snapshot = snapshot.copy(collectors = collectors.filterNot { it.key == "b" }))
+        val reordered = missing.withDirectCollectorMove(hub, "c", -1).copy(snapshot = initial.snapshot)
+        val restored = wireJson.decodeFromString(WatchView.serializer(), wireJson.encodeToString(WatchView.serializer(), reordered))
+        assertEquals(listOf("b", "c", "a"), restored.collectorsForDisplay(hub).map { it.key })
+        assertEquals(listOf("a", "b", "c"), restored.collectorsForDisplay(other).map { it.key })
+        val phone = restored.copy(config = direct.copy(mode = Mode.PHONE))
+        assertEquals(listOf("a", "b", "c"), phone.collectorsForDisplay(hub).map { it.key })
+        assertEquals(phone, phone.withDirectCollectorMove(hub, "b", -1))
+        assertEquals(initial.snapshot, restored.snapshot)
     }
 
     @Test fun authenticatedContactExpiresAndCannotCarryOverToAnotherBinding() {

@@ -57,7 +57,32 @@ data class WatchView(
     val supportsLinkProbe: Boolean = false,
     val snapshotReceivedAt: String? = null,
     val lanOnline: Boolean? = null,
+    val directCollectorOrders: Map<String, List<String>> = emptyMap(),
 )
+
+private fun HubConnection.collectorScope() = "$origin|$publicStats"
+
+internal fun WatchView.collectorsForDisplay(hub: HubConnection?): List<Collector> {
+    val collectors = snapshot?.collectors.orEmpty()
+    val order = hub?.takeIf { config?.mode == Mode.DIRECT }
+        ?.let { directCollectorOrders[it.collectorScope()] }.orEmpty()
+    return collectors.inDisplayOrder(order)
+}
+
+internal fun WatchView.withDirectCollectorMove(hub: HubConnection, key: String, step: Int): WatchView {
+    if (config?.mode != Mode.DIRECT) return this
+    val visible = collectorsForDisplay(hub).map { it.key }.toMutableList()
+    val index = visible.indexOf(key)
+    val target = index + step
+    if (index < 0 || target !in visible.indices || target == index) return this
+    visible.add(target, visible.removeAt(index))
+    val scope = hub.collectorScope()
+    val prior = directCollectorOrders[scope].orEmpty()
+    val keys = visible.toSet()
+    val ordered = visible.iterator()
+    val merged = (prior + visible).distinct().map { if (it in keys) ordered.next() else it }
+    return copy(directCollectorOrders = directCollectorOrders + (scope to merged))
+}
 
 class WatchSync(context: Context) {
     private val context = context.applicationContext
@@ -350,6 +375,19 @@ class WatchSync(context: Context) {
             ids.distinct().take(80).filter { it.length <= 100 }
         })
         save(current.copy(config = config.copy(display = clean)))
+    }
+
+    internal suspend fun moveDirectCollector(hub: HubConnection, key: String, step: Int) = mutex.withLock {
+        val actual = storage.credentials() ?: return@withLock
+        if (actual.collectorScope() == hub.collectorScope()) save(view().withDirectCollectorMove(actual, key, step))
+    }
+
+    internal suspend fun resetDirectCollectorOrder(hub: HubConnection) = mutex.withLock {
+        val actual = storage.credentials() ?: return@withLock
+        val current = view()
+        if (current.config?.mode == Mode.DIRECT && actual.collectorScope() == hub.collectorScope()) {
+            save(current.copy(directCollectorOrders = current.directCollectorOrders - actual.collectorScope()))
+        }
     }
 
     private suspend fun saveHub(hub: HubConnection, current: WatchView, config: WatchConfig) {
