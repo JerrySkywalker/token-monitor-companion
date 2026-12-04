@@ -14,6 +14,7 @@ import java.io.Closeable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** One connection and one outstanding ATT operation. Disposing it invalidates all queued callbacks. */
 @SuppressLint("MissingPermission")
@@ -85,8 +86,9 @@ internal class EmbeddedWatchGatt(private val context: Context, private val devic
             }
         }
         if (connection.requestMtu(247)) {
-            val response = receive(Op.MTU, 5_000)
-            if (response.status == BluetoothGatt.GATT_SUCCESS) mtu = response.mtu.coerceIn(23, 517)
+            // Some Android Bluetooth stacks accept the request without delivering an MTU callback.
+            val response = withTimeoutOrNull(5_000) { nextEvent(Op.MTU) }
+            if (response?.status == BluetoothGatt.GATT_SUCCESS) mtu = response.mtu.coerceIn(23, 517)
         }
     }
 
@@ -134,11 +136,13 @@ internal class EmbeddedWatchGatt(private val context: Context, private val devic
     private suspend fun expect(op: Op, label: String, timeout: Long = 5_000): Event =
         receive(op, timeout).also { check(it.status == BluetoothGatt.GATT_SUCCESS) { "$label 失败（GATT ${it.status}）" } }
 
-    private suspend fun receive(op: Op, timeout: Long): Event = withTimeout(timeout) {
+    private suspend fun receive(op: Op, timeout: Long): Event = withTimeout(timeout) { nextEvent(op) }
+
+    private suspend fun nextEvent(op: Op): Event {
         var event = events.receive()
         while (event.op != op && event.op != Op.DISCONNECT) event = events.receive()
         check(event.op != Op.DISCONNECT) { "腕表蓝牙已断开（GATT ${event.status}）" }
-        event
+        return event
     }
 
     override fun close() {
