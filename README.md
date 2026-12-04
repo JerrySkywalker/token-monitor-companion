@@ -56,6 +56,9 @@ The Wear OS settings can also read a valid pairing code from an image. The phone
 
 These steps follow the v0.13.0 screens. For an older release, use the README at that release's tag. The local build steps below also work for this checkout.
 
+StopWatch support and device ordering are available in the
+[v0.14.0-rc.1 prerelease](https://github.com/JerrySkywalker/token-monitor-companion/releases/tag/v0.14.0-rc.1).
+
 1. Install the Android APK on a phone running Android 11 or later. Install the separate Wear OS APK on the watch through wireless debugging. Compare the downloads with \`SHA256SUMS.txt\` on the release page. [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wireless debugging for Wear OS](https://developer.android.com/training/wearables/get-started/debug-wifi)
 2. Open the phone app and select **Connect an existing Hub** (连接现有 Hub). Enter its HTTPS URL and Secret. Select **View example** (查看示例) to explore first. Public Worker deployments can use **Worker public stats** under **Advanced options**.
 3. The dashboard opens after the first successful fetch. Add a watch now or skip it and use the phone on its own. Reopen the setup guide from **Settings → Hub details → Connection guide**.
@@ -89,6 +92,18 @@ The Release APKs share a package ID and signing certificate. Updates signed with
 3. For a system-bound watch, adjust quotas, chart options and OLED theme in **Display and live preview** in the phone's watch details. For a watch without system sync, use **Standalone watch display preset** and scan its display-setup QR code.
 
 Pairing codes are valid for two minutes. Generate a fresh code on the watch if one expires. Configuration travels over an encrypted connection and the app protects stored Hub credentials with Android Keystore.
+
+The prerelease supports local phone sync and direct Hub access on watches
+without Google Play services, including the tested Xiaomi Watch 5. Select
+local phone sync when the watch's system sync option is unavailable.
+
+## StopWatch Bluetooth and device order
+
+1. On a StopWatch with BLE firmware, open **Monitor settings → Data source → Phone BLE → Pair phone**.
+2. On the phone, open **设置 → StopWatch**, find the watch and enter its passkey in Android's pairing prompt. Keep sync running for background delivery. Enable **显示设备名称** to send device names to this watch.
+3. Drag devices into order under **设置 → Hub 采集设备**. StopWatch BLE and both Wear OS phone sync modes use that order on their next snapshot sync. Wear OS direct mode has its own order under **显示设置 → 设备顺序**.
+
+[StopWatch firmware and Relay setup](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor) · [Embedded snapshot protocol](docs/embedded-snapshot-v1.md)
 
 ## Troubleshooting
 

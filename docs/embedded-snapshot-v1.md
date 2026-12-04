@@ -12,9 +12,12 @@ An encoded snapshot is at most 8192 bytes.
   quota. A 5-hour window and a monthly window remain separate rows. Windows without a known
   period, balances, and spend readings are omitted from this quota list.
 - `trend` contains up to 30 UTC days. Missing measurements use `null`.
-- `devices` contains up to 12 collectors identified as `Device 1`, `Device 2`, and so on.
+- `devices` contains up to 12 collectors in the phone's configured display order.
+  Labels default to `Device 1`, `Device 2`, and so on. A per-watch setting can
+  send the collector's display name with `named: true` instead.
 
-The projection contains no endpoint, bearer token, account ID, collector ID or hostname.
+The projection contains no endpoint, bearer token, account ID or collector ID.
+An opted-in display name can include a hostname.
 Monetary and token values use `null` when unknown. Zero remains a valid observation.
 
 ## BLE framing
@@ -35,6 +38,9 @@ frames when the StopWatch has Phone BLE selected.
 The Kotlin codec accepts ATT MTUs from 23 through 517. Write each frame in order,
 with a GATT write response, using at most `min(MTU - 3, 512)` bytes. Multi-byte
 fields use little-endian order.
+
+Companion uses the default ATT MTU of 23 if Android fails to deliver the MTU
+negotiation callback. Snapshot framing and acknowledgements are unchanged.
 
 | Opcode | Header after `u8 version = 1, u8 opcode, u16 sequence` |
 | ----- | ------------------------------------------------------ |
