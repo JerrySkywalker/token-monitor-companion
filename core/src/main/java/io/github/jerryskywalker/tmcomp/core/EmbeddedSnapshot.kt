@@ -39,14 +39,14 @@ data class EmbeddedSnapshot(
     data class Day(val day: String, val tokens: Long?, val cost: Double?)
 
     @Serializable
-    data class Device(val label: String, val tokens: Long?, val updated: Long?, val stale: Boolean)
+    data class Device(val label: String, val tokens: Long?, val updated: Long?, val stale: Boolean, val named: Boolean = false)
 
     fun encode(): ByteArray = wireJson.encodeToString(serializer(), this).encodeToByteArray().also {
         require(it.size <= EmbeddedSnapshotTransfer.MAX_SNAPSHOT_BYTES) { "Embedded snapshot exceeds 8192 bytes" }
     }
 }
 
-fun Snapshot.toEmbeddedSnapshot(): EmbeddedSnapshot {
+fun Snapshot.toEmbeddedSnapshot(showDeviceNames: Boolean = false): EmbeddedSnapshot {
     val asOf = requireNotNull(retrievedAt.epochSeconds() ?: upstreamAt.epochSeconds()) {
         "Snapshot is missing a valid timestamp"
     }
@@ -63,10 +63,23 @@ fun Snapshot.toEmbeddedSnapshot(): EmbeddedSnapshot {
         trend = history.embeddedTrend(asOf),
         devices = collectors.take(12).mapIndexed { index, collector ->
             val updated = collector.updatedAt.epochSeconds()
-            EmbeddedSnapshot.Device("Device ${index + 1}", collector.today.tokens.wireCount(), updated,
-                stale || collector.stale || updated == null || asOf - updated > freshnessMs / 1000)
+            val name = if (showDeviceNames) collector.label.embeddedDeviceName() else null
+            EmbeddedSnapshot.Device(name ?: "Device ${index + 1}", collector.today.tokens.wireCount(), updated,
+                stale || collector.stale || updated == null || asOf - updated > freshnessMs / 1000, named = name != null)
         },
     )
+}
+
+private fun String.embeddedDeviceName(): String? {
+    val clean = buildString {
+        this@embeddedDeviceName.codePoints().forEachOrdered { point ->
+            if (Character.isISOControl(point) || Character.getType(point) == Character.FORMAT.toInt() ||
+                Character.isWhitespace(point) || Character.isSpaceChar(point)) append(' ')
+            else appendCodePoint(point)
+        }
+    }.trim().replace(Regex(" +"), " ")
+    val length = minOf(22, clean.codePointCount(0, clean.length))
+    return clean.substring(0, clean.offsetByCodePoints(0, length)).trimEnd().takeIf(String::isNotEmpty)
 }
 
 private fun Snapshot.embeddedQuotas(now: Long): List<EmbeddedSnapshot.Quota> =

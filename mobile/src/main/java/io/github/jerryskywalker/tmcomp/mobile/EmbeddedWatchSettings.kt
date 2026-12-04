@@ -107,6 +107,14 @@ internal fun EmbeddedWatchSettings() {
         } else {
             SettingRow(target.name, state.status.ifBlank { "蓝牙同步已停止" }, value = state.syncedAt?.let(::syncTime))
             SettingsDivider()
+            SettingRow("显示设备名称", "将 Hub 的设备显示名称发送给这块已配对的腕表",
+                value = if (target.showDeviceNames) "开启" else "关闭", onClick = {
+                    val updated = target.copy(showDeviceNames = !target.showDeviceNames)
+                    saveEmbeddedWatchPeer(context, updated)
+                    peer = updated
+                    if (state.running) EmbeddedWatchService.start(context)
+                })
+            SettingsDivider()
             SettingRow(if (state.running) "立即同步" else "启动同步", onClick = { startSync(target) })
             if (state.running) {
                 SettingsDivider()

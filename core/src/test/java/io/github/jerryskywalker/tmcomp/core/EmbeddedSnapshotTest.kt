@@ -61,6 +61,25 @@ class EmbeddedSnapshotTest {
         println("EMBEDDED_FRAMES_V1=${frames.joinToString(",") { it.toHexString() }}")
     }
 
+    @Test fun deviceNamesAreExplicitDisplayLabelsAndKeepUnicode() {
+        val source = sample().copy(collectors = listOf(
+            Collector("private-first-key", "  客厅\u0001  MacBook  ", Period(), Period()),
+            Collector("private-second-key", "Device 42", Period(), Period()),
+            Collector("private-third-key", "\u202E\n", Period(), Period()),
+            Collector("private-fourth-key", "编".repeat(24) + "尾", Period(), Period()),
+        ))
+        val hidden = source.toEmbeddedSnapshot()
+        assertEquals((1..4).map { "Device $it" }, hidden.devices.map { it.label })
+        assertTrue(hidden.devices.none { it.named })
+
+        val shown = source.toEmbeddedSnapshot(showDeviceNames = true)
+        assertEquals(listOf("客厅 MacBook", "Device 42", "Device 3", "编".repeat(22)), shown.devices.map { it.label })
+        assertEquals(listOf(true, true, false, true), shown.devices.map { it.named })
+        val body = shown.encode().decodeToString()
+        assertFalse(body.contains("private-"))
+        assertEquals(shown, wireJson.decodeFromString(EmbeddedSnapshot.serializer(), body))
+    }
+
     @Test fun snapshotBoundsAndInvalidNumbers() {
         val original = sample().copy(stale = true,
             today = Period(Long.MAX_VALUE, Double.NaN, tools = (0..14).map {

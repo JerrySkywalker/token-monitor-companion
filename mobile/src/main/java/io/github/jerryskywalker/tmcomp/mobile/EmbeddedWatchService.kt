@@ -34,18 +34,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-internal data class EmbeddedWatchPeer(val address: String, val name: String)
+internal data class EmbeddedWatchPeer(val address: String, val name: String, val showDeviceNames: Boolean = false)
 
 internal fun embeddedWatchPeer(context: Context): EmbeddedWatchPeer? {
     val prefs = DeviceStorage(context).preferences
     val address = prefs.getString("embedded_watch_address", null) ?: return null
     if (!BluetoothAdapter.checkBluetoothAddress(address)) return null
-    return EmbeddedWatchPeer(address, prefs.getString("embedded_watch_name", null) ?: "StopWatch")
+    return EmbeddedWatchPeer(address, prefs.getString("embedded_watch_name", null) ?: "StopWatch",
+        prefs.getBoolean("embedded_watch_show_device_names", false))
 }
 
 internal fun saveEmbeddedWatchPeer(context: Context, peer: EmbeddedWatchPeer?) {
     DeviceStorage(context).preferences.edit()
-        .putString("embedded_watch_address", peer?.address).putString("embedded_watch_name", peer?.name).apply()
+        .putString("embedded_watch_address", peer?.address).putString("embedded_watch_name", peer?.name)
+        .putBoolean("embedded_watch_show_device_names", peer?.showDeviceNames == true).apply()
 }
 
 internal fun embeddedWatchConnectAllowed(context: Context): Boolean =
@@ -93,7 +95,7 @@ internal class EmbeddedWatchService : Service() {
                 EmbeddedWatchGatt(this, device).use { watch ->
                     watch.connect { setStatus("请在系统配对提示中输入腕表显示的数字") }
                     backoff = 3_000
-                    syncSnapshots(watch, phone)
+                    syncSnapshots(watch, phone, peer.address)
                 }
             } catch (_: TimeoutCancellationException) {
                 setStatus("腕表没有响应，正在重试…")
@@ -107,7 +109,7 @@ internal class EmbeddedWatchService : Service() {
         }
     }
 
-    private suspend fun syncSnapshots(watch: EmbeddedWatchGatt, phone: PhoneSync) {
+    private suspend fun syncSnapshots(watch: EmbeddedWatchGatt, phone: PhoneSync, address: String) {
         var sent: ByteArray? = null
         var refresh: Long? = null
         var dueAt = 0L
@@ -124,10 +126,11 @@ internal class EmbeddedWatchService : Service() {
                 val view = phone.state()
                 val snapshot = view.snapshot
                 if (snapshot != null) {
+                    val peer = embeddedWatchPeer(this)?.takeIf { it.address == address } ?: return
                     val timestamp = runCatching { Instant.parse(snapshot.retrievedAt) }.getOrNull()
                     val stale = snapshot.stale || view.usageError != null ||
                         timestamp == null || timestamp.plusMillis(snapshot.freshnessMs).isBefore(Instant.now())
-                    val payload = snapshot.copy(stale = stale).toEmbeddedSnapshot().encode()
+                    val payload = snapshot.copy(stale = stale).toEmbeddedSnapshot(peer.showDeviceNames).encode()
                     if (requested || sent == null || !payload.contentEquals(sent)) {
                         watch.send(payload)
                         sent = payload
