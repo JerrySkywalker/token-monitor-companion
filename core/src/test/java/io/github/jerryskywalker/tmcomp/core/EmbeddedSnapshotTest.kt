@@ -80,6 +80,28 @@ class EmbeddedSnapshotTest {
         assertEquals(shown, wireJson.decodeFromString(EmbeddedSnapshot.serializer(), body))
     }
 
+    @Test fun collectorOrderAppliesBeforeBothWatchLimitsAndKeepsSnapshotTime() {
+        val source = sample().copy(collectors = (1..13).map {
+            Collector("key-$it", "Host $it", Period(it.toLong()), Period(), updatedAt = now)
+        })
+        val order = listOf("key-13", "missing", "key-2")
+        val expected = listOf(13L, 2L, 1L) + (3L..11L)
+
+        val wear = source.forWatch(null, collectorOrder = order)
+        val system = PhonePacket("binding", "https://fixture.invalid", WatchConfig("watch", "Fixture Wear"), wear)
+        val delivered = wireJson.decodeFromString<PhonePacket>(wireJson.encodeToString(PhonePacket.serializer(), system))
+        assertEquals(expected, delivered.snapshot?.collectors?.map { it.today.tokens })
+        assertEquals(source.retrievedAt, delivered.snapshot?.retrievedAt)
+        assertEquals(source.today, delivered.snapshot?.today)
+
+        val ble = source.toEmbeddedSnapshot(collectorOrder = order)
+        assertEquals(expected, ble.devices.map { it.tokens })
+        assertEquals(listOf("Device 13", "Device 2", "Device 1"), ble.devices.take(3).map { it.label })
+        assertEquals(source.toEmbeddedSnapshot().copy(devices = ble.devices), ble)
+        assertEquals("key-1", source.collectors.first().key)
+        assertEquals("key-1", source.forWatch(null).collectors.first().key)
+    }
+
     @Test fun snapshotBoundsAndInvalidNumbers() {
         val original = sample().copy(stale = true,
             today = Period(Long.MAX_VALUE, Double.NaN, tools = (0..14).map {

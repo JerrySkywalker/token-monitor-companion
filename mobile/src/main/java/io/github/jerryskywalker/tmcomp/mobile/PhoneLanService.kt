@@ -110,7 +110,7 @@ internal class PhoneLanService : Service() {
                                     servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }) {
                                         val state = sync.state()
                                         PhoneLanData(state.snapshot?.let { snapshot ->
-                                            snapshot.forWatch(null, keepTrends = true)
+                                            snapshot.forWatch(null, keepTrends = true, collectorOrder = sync.collectorOrder())
                                                 .let { if (state.usageError == null) it else it.copy(stale = true) }
                                         })
                                     }

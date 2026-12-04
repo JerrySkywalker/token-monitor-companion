@@ -23,14 +23,22 @@ class PhoneLanTest {
 
     @Test
     fun pairedWatchReceivesSnapshot() = runBlocking<Unit> {
-        val expected = PhoneLanData(Snapshot(1, retrievedAt = "2026-11-23T00:00:00Z", stale = false,
-            today = Period(tokens = 502), month = Period(tokens = 761), readings = emptyList()))
+        val snapshot = Snapshot(1, retrievedAt = "2026-11-23T00:00:00Z", stale = false,
+            today = Period(tokens = 502), month = Period(tokens = 761), readings = emptyList(),
+            collectors = listOf(Collector("a", "Alpha", Period(), Period()), Collector("b", "Beta", Period(), Period())))
         ServerSocket(0, 1, loopback).use { server ->
-            val job = async(Dispatchers.IO) {
-                server.accept().use { servePhoneLan(it, { offer(7) }, { expected }) }
+            for (keys in listOf(listOf("a", "b"), listOf("b", "a"))) {
+                val job = async(Dispatchers.IO) {
+                    server.accept().use {
+                        servePhoneLan(it, { offer(7) }, { PhoneLanData(snapshot.forWatch(null, collectorOrder = keys)) })
+                    }
+                }
+                val received = Socket(loopback, server.localPort).use { requestPhoneLan(it, offer(7)) }.snapshot
+                assertEquals(keys, received?.collectors?.map { it.key })
+                assertEquals(snapshot.retrievedAt, received?.retrievedAt)
+                assertEquals(snapshot.today, received?.today)
+                job.await()
             }
-            Socket(loopback, server.localPort).use { assertEquals(expected, requestPhoneLan(it, offer(7))) }
-            job.await()
         }
     }
 

@@ -93,6 +93,7 @@ class PhoneSync(context: Context) {
         return state.forConnection(storage.credentials())
     }
     fun changes() = storage.changes(PHONE_VIEW_KEY).map { state() }
+    internal fun collectorOrder() = storage.read<CollectorDisplay>(COLLECTOR_DISPLAY)?.order.orEmpty()
     val sessionTitles get() = titles.asStateFlow()
 
     private fun rememberSessionTitles(scope: String, snapshot: Snapshot) {
@@ -227,6 +228,16 @@ class PhoneSync(context: Context) {
 
     suspend fun observeWatches() = mutex.withLock { syncWatches(deliver = false) }
 
+    internal suspend fun publishCollectorOrder() = mutex.withLock {
+        val current = state()
+        val snapshot = current.snapshot ?: return@withLock
+        val delivered = if (current.usageError == null) snapshot else snapshot.copy(stale = true)
+        for (watch in current.watches.filter { it.mode == Mode.PHONE && !it.paused }) {
+            val connection = link(watch.id) ?: continue
+            attempt { send(watch, connection, delivered, sendTrends = false) }
+        }
+    }
+
     private suspend fun syncWatches(deliver: Boolean = true, skipWatchDelivery: String? = null) {
         val previous = state()
         val peers = attempt { transport.connectedNodes() }
@@ -358,15 +369,18 @@ class PhoneSync(context: Context) {
         syncWatches()
     }
 
-    private suspend fun send(watch: WatchConfig, link: WatchLink, snapshot: Snapshot?, detached: Boolean = false) {
+    private suspend fun send(
+        watch: WatchConfig, link: WatchLink, snapshot: Snapshot?, detached: Boolean = false, sendTrends: Boolean = true,
+    ) {
         val usage = snapshot?.takeIf { !detached && watch.mode == Mode.PHONE && !watch.paused }
-        if (usage != null) {
+        if (usage != null && sendTrends) {
             val trends = WatchTrendPacket(link.binding, usage.retrievedAt, usage.history.takeLast(366).map { it.copy(tools = emptyList(), models = emptyList()) },
                 usage.trendSamples.takeLast(325).map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) })
             attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(trends)) }
         }
         val payload = PhonePacket(link.binding, storage.credentials()?.origin.orEmpty(), watch.copy(report = null),
-            usage?.forWatch(watch.pinnedId), detached, sourceProfile = state().quotaScope, supportsLinkProbe = true)
+            usage?.forWatch(watch.pinnedId, collectorOrder = collectorOrder()), detached,
+            sourceProfile = state().quotaScope, supportsLinkProbe = true)
         transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(payload))
         if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "phone-packet")
         if (detached) attempt { transport.removeOwned(PHONE_TRENDS + watch.id) }

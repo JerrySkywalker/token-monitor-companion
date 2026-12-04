@@ -178,7 +178,7 @@ internal fun DevicesTab(snapshot: Snapshot?, display: CollectorDisplay, onDevice
     }
     SettingsHeading("Hub 采集设备")
     if (snapshot?.collectors.isNullOrEmpty()) Text("Hub 暂未上报设备。")
-    orderedCollectors(snapshot, display.order).forEach { device ->
+    snapshot?.collectors.orEmpty().inDisplayOrder(display.order).forEach { device ->
         val cached = device.stale || locallyStale(device.updatedAt, snapshot?.freshnessMs ?: 0)
         SettingsGroup {
             if (display.layout == CollectorLayout.COMPACT) {
@@ -202,18 +202,13 @@ internal enum class CollectorLayout(val label: String) { STANDARD("普通"), COM
 @Serializable
 internal data class CollectorDisplay(val layout: CollectorLayout = CollectorLayout.STANDARD, val order: List<String> = emptyList())
 
-private fun orderedCollectors(snapshot: Snapshot?, order: List<String>): List<Collector> {
-    val positions = order.withIndex().associate { it.value to it.index }
-    return snapshot?.collectors.orEmpty().sortedBy { positions[it.key] ?: Int.MAX_VALUE }
-}
-
 @Composable
 internal fun CollectorSettings(snapshot: Snapshot?, display: CollectorDisplay, update: (CollectorDisplay) -> Unit) {
     SettingsGroup {
         ChoiceSetting("显示布局", display.layout, CollectorLayout.entries, { it.label }) { update(display.copy(layout = it)) }
     }
     SettingsHeading("采集设备顺序")
-    val devices = orderedCollectors(snapshot, display.order)
+    val devices = snapshot?.collectors.orEmpty().inDisplayOrder(display.order)
     if (devices.isEmpty()) Text("Hub 暂未上报设备。")
     ReorderRows(devices.map { ReorderEntry(it.key, it.label) }, { from, to ->
         val next = devices.map { it.key }.move(from, to)

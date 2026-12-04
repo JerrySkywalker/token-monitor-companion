@@ -551,8 +551,10 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         screen = ""
                     })
                     "collectors" -> CollectorSettings(snapshot, collectorDisplay) { next ->
+                        val orderChanged = collectorDisplay.order != next.order
                         sync.storage.write(COLLECTOR_DISPLAY, next)
                         collectorDisplay = next
+                        if (orderChanged) scope.launch { sync.publishCollectorOrder() }
                     }
                     "subscriptionEdit" -> {
                         val record = state.subscriptions?.data?.subscriptions?.firstOrNull { it.id == subscriptionId }

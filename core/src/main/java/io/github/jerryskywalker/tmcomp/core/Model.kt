@@ -73,6 +73,12 @@ data class Collector(
     val wslStatus: WslCollectorStatus? = null,
 )
 
+fun List<Collector>.inDisplayOrder(order: List<String>): List<Collector> {
+    if (order.isEmpty()) return this
+    val positions = order.withIndex().associate { it.value to it.index }
+    return sortedBy { positions[it.key] ?: Int.MAX_VALUE }
+}
+
 @Serializable
 data class WslCollectorStatus(val state: String, val detected: List<String>, val withData: List<String>)
 
@@ -201,7 +207,7 @@ data class Snapshot(
     val relay: RelayCatalog? = null,
     val modelPresentation: RelayModelPresentation? = null,
 ) {
-    fun forWatch(pin: String?, keepTrends: Boolean = false): Snapshot {
+    fun forWatch(pin: String?, keepTrends: Boolean = false, collectorOrder: List<String> = emptyList()): Snapshot {
         val sorted = readings.sortedWith(compareBy({ it.stale }, { it.remainingPercent ?: 101.0 }))
         fun summary(period: Period) = period.copy(tools = period.tools.take(12), models = period.models.take(8), toolModels = emptyMap(), modelThroughput = emptyMap())
         return copy(
@@ -220,7 +226,7 @@ data class Snapshot(
             trendSamples = if (keepTrends) trendSamples.map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) } else emptyList(),
             historyCheckedAt = historyCheckedAt.takeIf { keepTrends },
             subscriptionsUpdatedAt = null,
-            collectors = collectors.take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList(),
+            collectors = collectors.inDisplayOrder(collectorOrder).take(12).map { it.copy(today = Period(it.today.tokens), month = Period(it.month.tokens), allTime = null, health = emptyList(),
                 quotaReadings = emptyList(), quotaSources = emptyList(), agentVersion = null, agentRuntime = null,
                 platform = null, clientStatus = emptyMap(), wslStatus = null) },
             readings = (listOfNotNull(readings.find { it.id == pin }) +

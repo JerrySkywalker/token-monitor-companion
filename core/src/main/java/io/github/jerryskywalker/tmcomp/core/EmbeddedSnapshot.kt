@@ -46,7 +46,10 @@ data class EmbeddedSnapshot(
     }
 }
 
-fun Snapshot.toEmbeddedSnapshot(showDeviceNames: Boolean = false): EmbeddedSnapshot {
+fun Snapshot.toEmbeddedSnapshot(
+    showDeviceNames: Boolean = false,
+    collectorOrder: List<String> = emptyList(),
+): EmbeddedSnapshot {
     val asOf = requireNotNull(retrievedAt.epochSeconds() ?: upstreamAt.epochSeconds()) {
         "Snapshot is missing a valid timestamp"
     }
@@ -56,15 +59,17 @@ fun Snapshot.toEmbeddedSnapshot(showDeviceNames: Boolean = false): EmbeddedSnaps
     val quotas = (0 until minOf(24, maxOf(short.size, cycle.size))).flatMap { index ->
         listOfNotNull(short.getOrNull(index), cycle.getOrNull(index))
     }.take(24)
+    // Number anonymous devices before sorting so a reorder doesn't rename them.
+    val deviceNumbers = collectors.withIndex().associate { it.value.key to it.index + 1 }
     return EmbeddedSnapshot(
         asOf = asOf, stale = stale, today = today.embeddedTotals(), month = month.embeddedTotals(),
         tools = today.tools.embeddedTop(), models = today.models.embeddedTop(),
         limits = quotas.take(12), limitsMore = quotas.drop(12),
         trend = history.embeddedTrend(asOf),
-        devices = collectors.take(12).mapIndexed { index, collector ->
+        devices = collectors.inDisplayOrder(collectorOrder).take(12).map { collector ->
             val updated = collector.updatedAt.epochSeconds()
             val name = if (showDeviceNames) collector.label.embeddedDeviceName() else null
-            EmbeddedSnapshot.Device(name ?: "Device ${index + 1}", collector.today.tokens.wireCount(), updated,
+            EmbeddedSnapshot.Device(name ?: "Device ${deviceNumbers.getValue(collector.key)}", collector.today.tokens.wireCount(), updated,
                 stale || collector.stale || updated == null || asOf - updated > freshnessMs / 1000, named = name != null)
         },
     )

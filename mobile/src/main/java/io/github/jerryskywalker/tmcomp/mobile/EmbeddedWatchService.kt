@@ -130,7 +130,8 @@ internal class EmbeddedWatchService : Service() {
                     val timestamp = runCatching { Instant.parse(snapshot.retrievedAt) }.getOrNull()
                     val stale = snapshot.stale || view.usageError != null ||
                         timestamp == null || timestamp.plusMillis(snapshot.freshnessMs).isBefore(Instant.now())
-                    val payload = snapshot.copy(stale = stale).toEmbeddedSnapshot(peer.showDeviceNames).encode()
+                    val payload = snapshot.copy(stale = stale)
+                        .toEmbeddedSnapshot(peer.showDeviceNames, collectorOrder = phone.collectorOrder()).encode()
                     if (requested || sent == null || !payload.contentEquals(sent)) {
                         watch.send(payload)
                         sent = payload
