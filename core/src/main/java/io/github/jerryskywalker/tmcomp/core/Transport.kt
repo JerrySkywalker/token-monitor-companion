@@ -105,8 +105,10 @@ class Transport(context: Context) {
     suspend fun refreshPhone(node: String, request: PhoneRefreshRequest): PhoneRefreshReply =
         callPhone(node, REFRESH_PHONE, request, 30_000)
 
-    suspend fun probePhone(node: String, request: PhoneRefreshRequest): Boolean =
-        callPhone(node, PHONE_LINK_PROBE, request, 3_000).error == null
+    suspend fun probePhone(node: String, request: PhoneRefreshRequest): Boolean {
+        SyncPerf.mark("watch-link-probe")
+        return callPhone(node, PHONE_LINK_PROBE, request, 3_000).error == null
+    }
 
     private suspend fun callPhone(node: String, path: String, request: PhoneRefreshRequest, timeout: Long): PhoneRefreshReply {
         val reply = withTimeoutOrNull(timeout) {

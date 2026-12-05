@@ -84,6 +84,7 @@ internal class PhoneLanService : Service() {
                     if (!keepListening) return
                     server.reuseAddress = true
                     server.bind(InetSocketAddress(address, PHONE_LAN_PORT), 4)
+                    SyncPerf.mark("phone-lan-bind")
                     server.soTimeout = 1_000
                     val announcement = runCatching { announcePhone(this, phoneId, server.localPort) }.getOrNull()
                     try {
@@ -91,6 +92,7 @@ internal class PhoneLanService : Service() {
                             val socket = try {
                                 server.accept()
                             } catch (_: SocketTimeoutException) {
+                                SyncPerf.mark("phone-lan-timer")
                                 if (phoneWifiAddress(this) != address) break
                                 continue
                             }
@@ -99,6 +101,7 @@ internal class PhoneLanService : Service() {
                                 if (!keepListening) return
                                 try {
                                     servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }) {
+                                        SyncPerf.mark("phone-lan-request")
                                         // Authentication has completed. Let concurrent reads share a single Hub refresh.
                                         val now = SystemClock.elapsedRealtime()
                                         if (refresh?.isActive != true && lastRequestAt?.let { now - it >= 45_000 } != false) {
@@ -141,6 +144,7 @@ internal class PhoneLanService : Service() {
                 listener = null
             }
             delay(2.seconds)
+            SyncPerf.mark("phone-lan-timer")
         }
     }
 

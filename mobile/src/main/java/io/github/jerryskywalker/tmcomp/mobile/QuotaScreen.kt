@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.jerryskywalker.tmcomp.core.Reading
+import io.github.jerryskywalker.tmcomp.core.SyncPerf
 import io.github.jerryskywalker.tmcomp.core.boundaryCountdown
 import io.github.jerryskywalker.tmcomp.core.boundaryLabel
 import io.github.jerryskywalker.tmcomp.core.countLabel
@@ -33,6 +34,7 @@ internal fun quotaClock(): State<Instant> = produceState(Instant.now()) {
     while (true) {
         value = Instant.now()
         delay(1_000)
+        SyncPerf.mark("quota-clock-timer")
     }
 }
 

@@ -61,6 +61,7 @@ internal fun StopWatchDashboard(
         while (true) {
             value = Instant.now()
             delay(1_000)
+            SyncPerf.mark("quota-clock-timer")
         }
     }
     val waitingForPhone = status == "等待手机连接"
