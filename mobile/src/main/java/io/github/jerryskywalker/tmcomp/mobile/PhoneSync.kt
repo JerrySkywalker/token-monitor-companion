@@ -3,13 +3,10 @@ package io.github.jerryskywalker.tmcomp.mobile
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
-import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -115,7 +112,7 @@ class PhoneSync(context: Context) {
         if (previous == value) return
         storage.write(PHONE_VIEW_KEY, value)
         if (previous.snapshot != value.snapshot || previous.usageError != value.usageError) {
-            attempt { DashboardWidget().updateAll(context) }
+            attempt { DashboardWidget().updateChanged(context, previous, value) }
         }
     }
 
@@ -153,7 +150,7 @@ class PhoneSync(context: Context) {
         storage.saveCredentials(HubConnection(credentials.origin, credentials.secret, credentials.publicStats, quotaScope))
         rememberSessionTitles(quotaScope, snapshot)
         save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
-        schedule(context)
+        reconcileBackground()
         syncWatches()
     }
 
@@ -182,6 +179,33 @@ class PhoneSync(context: Context) {
     }
 
     suspend fun refreshForPhoneSharing() = refresh(force = false)
+
+    private fun needsBackground() = storage.credentials() != null &&
+        (hasDashboardWidgets(context) || state().watches.any { it.mode == Mode.PHONE && !it.paused })
+
+    internal fun reconcileBackground() {
+        val manager = WorkManager.getInstance(context)
+        if (!needsBackground()) {
+            manager.cancelUniqueWork(PERIODIC_NAME)
+            return
+        }
+        val request = PeriodicWorkRequestBuilder<PhoneWorker>(30, TimeUnit.MINUTES)
+            .setInitialDelay(30, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true).build())
+            .build()
+        manager.enqueueUniquePeriodicWork(PERIODIC_NAME, ExistingPeriodicWorkPolicy.UPDATE, request)
+    }
+
+    internal suspend fun refreshInBackground() = mutex.withLock {
+        if (!needsBackground()) {
+            reconcileBackground()
+            return@withLock
+        }
+        val current = state()
+        if (current.usageError == null && current.snapshot.recentForBackground(15 * 60_000L)) return@withLock
+        refreshLocked()
+    }
 
     private suspend fun refreshLocked(stats: String? = null, skipWatchDelivery: String? = null) {
         val credentials = storage.credentials()
@@ -287,7 +311,11 @@ class PhoneSync(context: Context) {
             wearIssue = (peers.exceptionOrNull() ?: inbox.exceptionOrNull())?.let(::wearIssue)))
         for (watch in watches) {
             if (watch.id == skipWatchDelivery) continue
-            if (!deliver && (watch.id !in connected || watch.id in previous.connected)) continue
+            if (!deliver) {
+                if (watch.id !in connected) continue
+                val delivery = storage.read<WatchDelivery>(DELIVERY_PREFIX + watch.id)
+                if (watch.id in previous.connected && delivery?.pending == false) continue
+            }
             val connection = link(watch.id) ?: continue
             attempt { send(watch, connection, delivered) }
         }
@@ -306,6 +334,7 @@ class PhoneSync(context: Context) {
         storage.write(LINK_PREFIX + device.id, connection)
         save(previous.copy(watches = previous.watches + watch,
             available = previous.available.filterNot { it.id == device.id }, connected = previous.connected + device.id))
+        reconcileBackground()
         send(watch, connection, previous.snapshot?.let { if (previous.usageError == null) it else it.copy(stale = true) })
     }
 
@@ -316,6 +345,7 @@ class PhoneSync(context: Context) {
         val connection = requireNotNull(link(watch.id)) { "请先绑定手表" }
         val updated = desired.copy(version = active.version + 1, report = active.report)
         save(current.copy(watches = current.watches.map { if (it.id == watch.id) updated else it }))
+        if (updated.mode != active.mode || updated.paused != active.paused) reconcileBackground()
         if (updated.mode == Mode.PHONE && !updated.paused && updated.refreshRequest != active.refreshRequest) {
             refreshLocked()
         } else {
@@ -378,6 +408,7 @@ class PhoneSync(context: Context) {
         val local = state()
         save(local.copy(watches = local.watches.filterNot { it.id == watch.id },
             available = local.available.filterNot { it.id == watch.id }, connected = local.connected - watch.id))
+        reconcileBackground()
     }
 
     suspend fun clear() = mutex.withLock {
@@ -431,16 +462,8 @@ class PhoneSync(context: Context) {
         private val lastWatchRefresh = mutableMapOf<String, Long>()
         private val titles = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
         private val idPattern = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
-        private val network = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
-
-        fun schedule(context: Context) {
-            val request = PeriodicWorkRequestBuilder<PhoneWorker>(15, TimeUnit.MINUTES).setConstraints(network).build()
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
-        }
-
         fun enqueue(context: Context) {
-            val request = OneTimeWorkRequestBuilder<PhoneWearWorker>().build()
-            WorkManager.getInstance(context).enqueueUniqueWork("phone-wear-event", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+            enqueueDataLayerSync<PhoneWearWorker>(context, "phone-wear-event")
         }
     }
 }
@@ -455,9 +478,10 @@ private suspend inline fun <T> attempt(block: () -> T): Result<T> = try {
 
 class PhoneWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val error = attempt { PhoneSync(applicationContext).refresh(force = false) }.exceptionOrNull()
-        return if (error == null || (error is HubException && error.status in 400..499)) Result.success()
-        else if (runAttemptCount < 3) Result.retry() else Result.failure()
+        SyncPerf.mark("phone-periodic-worker")
+        // A failed periodic read already preserves and marks the cache. Let the next regular slot retry.
+        attempt { PhoneSync(applicationContext).refreshInBackground() }
+        return Result.success()
     }
 }
 

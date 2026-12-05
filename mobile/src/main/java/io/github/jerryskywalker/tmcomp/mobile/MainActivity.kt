@@ -338,12 +338,12 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         }
     }
     LaunchedEffect(lifecycle, credentials?.origin, credentials?.secret, credentials?.publicStats) {
+        sync.reconcileBackground()
         val connection = credentials
         if (connection == null) {
             hubReachable = null
             return@LaunchedEffect
         }
-        PhoneSync.schedule(context)
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch { sync.watchUpdates().collect { sync.observeWatches() } }
             Hub(connection).refreshWhileVisible(60_000, onStats = { raw ->

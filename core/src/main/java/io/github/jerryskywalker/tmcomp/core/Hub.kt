@@ -141,6 +141,7 @@ class Hub(private val connection: HubConnection) {
         onConnect: ((HttpURLConnection) -> Unit)? = null): String {
         require(path.startsWith("/api/") && !path.startsWith("//"))
         if (connection.publicStats && (path !in setOf("/api/public/stats", "/api/health") || body != null)) throw HubException(403)
+        SyncPerf.mark("relay-request")
         val http = URI(connection.origin + path).toURL().openConnection() as HttpURLConnection
         try {
             onConnect?.invoke(http)

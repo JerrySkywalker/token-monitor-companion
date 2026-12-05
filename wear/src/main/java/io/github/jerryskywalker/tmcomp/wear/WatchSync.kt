@@ -8,9 +8,7 @@ import androidx.wear.tiles.TileService
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -158,7 +156,13 @@ class WatchSync(context: Context) {
         if (view == previous) return
         storage.write(WATCH_VIEW, view)
         if (BuildConfig.DEBUG && view.snapshot != previous.snapshot) Log.d("TmCompSyncPerf", "watch-cache-write")
-        if (view.snapshot != previous.snapshot || view.config != previous.config || view.error != previous.error) {
+        val now = Instant.now()
+        val choice = storage.read<String>(TILE_RING_PROVIDER)
+        val relevant = view.snapshot != previous.snapshot || view.config != previous.config ||
+            (view.error == null) != (previous.error == null) || view.report?.state != previous.report?.state
+        if (relevant && view.tilePlan(choice, now).content != previous.tilePlan(choice, now,
+                if (view.snapshot != previous.snapshot) previous.tileComparisonTime(now) else now).content) {
+            SyncPerf.mark("tile-update-request")
             runCatching { TileService.getUpdater(context).requestUpdate(DashboardTile::class.java) }
         }
     }
@@ -196,7 +200,7 @@ class WatchSync(context: Context) {
         val current = view()
         updateDirectSchedule(current)
         if (current.config?.mode == Mode.DIRECT && !current.config.paused && current.directBackground &&
-            !current.hasRecentSnapshot(lan = false, interval = DIRECT_POLL_MS)) tickLocked(force = false)
+            (current.error != null || !current.snapshot.recentForBackground(10 * 60_000L))) tickLocked(force = false)
     }
 
     suspend fun receivePhoneUpdate() = mutex.withLock { tickLocked(force = false, fetchDirect = false) }
@@ -521,15 +525,18 @@ class WatchSync(context: Context) {
         val old = storage.preferences.getLong(SCHEDULE, 0L)
         if (old == interval) return
         val periodic = PeriodicWorkRequestBuilder<WatchWorker>(interval, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()).build()
+            .setInitialDelay(interval, TimeUnit.MINUTES)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED)
+                .setRequiresBatteryNotLow(true).build()).build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
         storage.preferences.edit().putLong(SCHEDULE, interval).apply()
     }
 
     private fun stopDirect() {
-        if (storage.preferences.contains(SCHEDULE) || storage.preferences.contains("schedule")) {
+        if (storage.preferences.contains(SCHEDULE) || storage.preferences.contains("hub_schedule") ||
+            storage.preferences.contains("schedule")) {
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
-            storage.preferences.edit().remove(SCHEDULE).remove("schedule").apply()
+            storage.preferences.edit().remove(SCHEDULE).remove("hub_schedule").remove("schedule").apply()
         }
     }
 
@@ -537,15 +544,14 @@ class WatchSync(context: Context) {
         private const val PERIODIC = "watch-direct"
         private const val LINK = "hub_phone_link"
         private const val LAN_LINK = "hub_phone_lan"
-        private const val SCHEDULE = "hub_schedule"
+        private const val SCHEDULE = "hub_schedule_battery_aware"
         private const val REPORT_SEQUENCE = "hub_report_sequence"
         private val mutex = Mutex()
         private val phoneContact = RecentPhoneContact()
         private var lastPublishedPacket: WatchPacket? = null
 
         fun enqueue(context: Context) {
-            WorkManager.getInstance(context).enqueueUniqueWork("wear-phone-data", ExistingWorkPolicy.APPEND_OR_REPLACE,
-                OneTimeWorkRequestBuilder<WatchPhoneWorker>().build())
+            enqueueDataLayerSync<WatchPhoneWorker>(context, "wear-phone-data")
         }
     }
 }
@@ -560,6 +566,7 @@ private suspend inline fun <T> checked(block: () -> T): T? = try {
 
 class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
+        SyncPerf.mark("watch-direct-worker")
         WatchSync(applicationContext).tickBackground()
         return Result.success()
     }

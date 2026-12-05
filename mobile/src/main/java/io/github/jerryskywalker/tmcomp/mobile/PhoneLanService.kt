@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import io.github.jerryskywalker.tmcomp.core.*
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -68,23 +69,13 @@ internal class PhoneLanService : Service() {
             active.value = true
             keepListening = true
             job = scope.launch { listen(storage.installationId, pairs, sync) }
-            scope.launch {
-                while (isActive) {
-                    try {
-                        sync.refreshForPhoneSharing()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // The last snapshot remains readable and carries the Hub error state.
-                    }
-                    delay(45.seconds)
-                }
-            }
         }
         return START_STICKY
     }
 
     private suspend fun listen(phoneId: String, pairs: PhoneLanPairs, sync: PhoneSync) {
+        var refresh: Job? = null
+        var lastRequestAt: Long? = null
         while (keepListening && currentCoroutineContext().isActive) {
             try {
                 val address = phoneWifiAddress(this)
@@ -108,6 +99,20 @@ internal class PhoneLanService : Service() {
                                 if (!keepListening) return
                                 try {
                                     servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }) {
+                                        // Authentication has completed. Reply from cache and coalesce Hub reads across requests.
+                                        val now = SystemClock.elapsedRealtime()
+                                        if (refresh?.isActive != true && lastRequestAt?.let { now - it >= 45_000 } != false) {
+                                            lastRequestAt = now
+                                            refresh = scope.launch {
+                                                try {
+                                                    sync.refreshForPhoneSharing()
+                                                } catch (cancelled: CancellationException) {
+                                                    throw cancelled
+                                                } catch (_: Exception) {
+                                                    // Future LAN reads can retry while the last snapshot stays available.
+                                                }
+                                            }
+                                        }
                                         val state = sync.state()
                                         PhoneLanData(state.snapshot?.let { snapshot ->
                                             snapshot.forWatch(null, keepTrends = true, collectorOrder = sync.collectorOrder())

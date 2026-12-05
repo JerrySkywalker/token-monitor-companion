@@ -61,7 +61,12 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import androidx.lifecycle.lifecycleScope
 import io.github.jerryskywalker.tmcomp.core.*
+import java.time.Instant
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 
@@ -72,39 +77,73 @@ data class WidgetSelection(val card: OverviewCard = OverviewCard.SUMMARY, val sc
 
 private fun widgetKey(id: Int) = "dashboard_widget_$id"
 
+internal fun hasDashboardWidgets(context: Context) = AppWidgetManager.getInstance(context)
+    .getAppWidgetIds(ComponentName(context, DashboardWidgetReceiver::class.java)).isNotEmpty()
+
+private fun widgetView(storage: DeviceStorage, key: String, phone: PhoneState?) =
+    WidgetView(storage.read<WidgetSelection>(key) ?: WidgetSelection(), phone,
+        storage.read<TrendStyle>(TREND_STYLE_KEY) ?: TrendStyle.LINE,
+        storage.read<TrendIntervals>(TREND_INTERVAL_KEY) ?: TrendIntervals(),
+        storage.read<List<FavoriteQuota>>(FAVORITE_QUOTAS_KEY), storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM,
+        storage.read<FavoriteQuotaDisplay>(FAVORITE_QUOTA_DISPLAY) ?: FavoriteQuotaDisplay(),
+        storage.read<CandleColors>(CANDLE_COLORS) ?: CandleColors.GREEN_UP, storage.usageCurrency())
+
 class DashboardWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Responsive(setOf(DpSize(148.dp, 112.dp), DpSize(274.dp, 148.dp)))
+
+    internal suspend fun updateChanged(context: Context, previous: PhoneState, current: PhoneState) {
+        if (!hasDashboardWidgets(context)) return
+        val manager = GlanceAppWidgetManager(context)
+        val storage = DeviceStorage(context)
+        val now = Instant.now()
+        val previousTime = previous.snapshot?.retrievedAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: now
+        for (id in manager.getGlanceIds(DashboardWidget::class.java)) {
+            val key = widgetKey(manager.getAppWidgetId(id))
+            val changed = withContext(Dispatchers.Default) {
+                val widget = widgetView(storage, key, current)
+                widget.rendered(now) != widget.copy(phone = previous).rendered(now, previousTime)
+            }
+            if (changed) {
+                SyncPerf.mark("widget-update-request")
+                update(context, id)
+            }
+        }
+    }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val appWidgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
         val storage = DeviceStorage(context)
         val key = widgetKey(appWidgetId)
-        fun read() = WidgetView(storage.read<WidgetSelection>(key) ?: WidgetSelection(),
-            storage.read<PhoneState>(PHONE_VIEW_KEY)?.forConnection(storage.credentials()), storage.read<TrendStyle>(TREND_STYLE_KEY) ?: TrendStyle.LINE,
-            storage.read<TrendIntervals>(TREND_INTERVAL_KEY) ?: TrendIntervals(),
-            storage.read<List<FavoriteQuota>>(FAVORITE_QUOTAS_KEY), storage.read<AppTheme>(THEME_KEY) ?: AppTheme.SYSTEM,
-            storage.read<FavoriteQuotaDisplay>(FAVORITE_QUOTA_DISPLAY) ?: FavoriteQuotaDisplay(),
-            storage.read<CandleColors>(CANDLE_COLORS) ?: CandleColors.GREEN_UP, storage.usageCurrency())
+        fun read() = widgetView(storage, key,
+            storage.read<PhoneState>(PHONE_VIEW_KEY)?.forConnection(storage.credentials())).rendered(Instant.now())
+        val initial = withContext(Dispatchers.Default) { read() }
         val prefsKeys = setOf<String?>(key, PHONE_VIEW_KEY, TREND_STYLE_KEY, TREND_INTERVAL_KEY, FAVORITE_QUOTAS_KEY,
             THEME_KEY, FAVORITE_QUOTA_DISPLAY, CANDLE_COLORS, USAGE_CURRENCY_KEY)
         val systemDark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         provideContent {
-            val widget by produceState(read(), storage.preferences, key) {
+            val rendered by produceState(initial, storage.preferences, key) {
+                val reads = Channel<Unit>(Channel.CONFLATED)
                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, change ->
-                    if (change in prefsKeys) value = read()
+                    if (change in prefsKeys) reads.trySend(Unit)
                 }
                 storage.preferences.registerOnSharedPreferenceChangeListener(listener)
-                value = read()
-                awaitDispose { storage.preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+                try {
+                    reads.trySend(Unit)
+                    for (update in reads) value = withContext(Dispatchers.Default) { read() }
+                } finally {
+                    storage.preferences.unregisterOnSharedPreferenceChangeListener(listener)
+                    reads.close()
+                }
             }
+            SideEffect { SyncPerf.mark("widget-render") }
+            val widget = rendered.model
             val selection = widget.selection
             val interval = widget.intervals.forRange(selection.scope.range)
             val palette = widget.theme.colors(systemDark)
             val heading = TextStyle(color = ColorProvider(palette.onSurface), fontSize = 14.sp, fontWeight = WidgetWeight.Bold)
             val label = TextStyle(color = ColorProvider(palette.onSurfaceVariant), fontSize = 11.sp)
             val snapshot = widget.phone?.snapshot
-            val stale = widget.phone?.usageError != null ||
-                snapshot?.let { it.stale || locallyStale(it.upstreamAt, it.freshnessMs) } == true
+            val stale = rendered.key.cached
             val chart = remember(snapshot, selection, widget.trendStyle, interval, palette, widget.candleColors) {
                 snapshot?.let { widgetChart(selection, it, widget.trendStyle, interval, palette.primary, widget.candleColors,
                     palette == nightColors || palette == oledColors) }
@@ -158,7 +197,7 @@ class DashboardWidget : GlanceAppWidget() {
                         OverviewCard.CONTRIBUTIONS -> "近 12 周"
                         else -> selection.scope.range.label
                     }
-                    WidgetText(scopeLabel + " · " + if (stale) "缓存" else displayClock(snapshot.upstreamAt),
+                    WidgetText(scopeLabel + if (stale) " · 缓存" else "",
                         style = label, maxLines = 1)
                 }
             }
@@ -168,12 +207,57 @@ class DashboardWidget : GlanceAppWidget() {
     override suspend fun onDelete(context: Context, glanceId: GlanceId) {
         val id = GlanceAppWidgetManager(context).getAppWidgetId(glanceId)
         DeviceStorage(context).write<WidgetSelection>(widgetKey(id), null)
+        PhoneSync(context).reconcileBackground()
     }
 }
 
-private data class WidgetView(val selection: WidgetSelection, val phone: PhoneState?, val trendStyle: TrendStyle,
+internal data class WidgetView(val selection: WidgetSelection, val phone: PhoneState?, val trendStyle: TrendStyle,
     val intervals: TrendIntervals, val favorites: List<FavoriteQuota>?, val theme: AppTheme,
-    val favoriteDisplay: FavoriteQuotaDisplay, val candleColors: CandleColors, val currency: UsageCurrency)
+    val favoriteDisplay: FavoriteQuotaDisplay, val candleColors: CandleColors, val currency: UsageCurrency) {
+
+    fun rendered(now: Instant, freshnessAt: Instant = now): WidgetFrame {
+        val data = phone?.snapshot
+        val card = selection.card
+        val interval = intervals.forRange(selection.scope.range)
+        val rows = data?.let { snapshot ->
+            cardLines(card, snapshot, selection.scope, favorites, interval, favoriteDisplay, currency).map { (name, value) ->
+                name to if (card == OverviewCard.SUMMARY && name == "Tokens") {
+                    displayCompactTokens(snapshot.period(selection.scope)?.tokens)
+                } else value
+            }
+        }
+        // Compare the inputs drawn by the bitmap, so unrelated usage and metadata do not redraw it.
+        val graph = data?.let { snapshot ->
+            when (card) {
+                OverviewCard.CONTRIBUTIONS -> {
+                    val latest = LocalDate.now()
+                    val days = snapshot.calendarRows()
+                    List(84) { index -> days[latest.minusDays((83 - index).toLong()).toString()]?.tokens }
+                }
+                OverviewCard.TREND -> {
+                    val series = snapshot.trend(selection.scope, interval = interval)
+                    if (trendStyle == TrendStyle.CANDLE) series.candles(false) to candleColors
+                    else series.points.map { it.position to it.tokens }
+                }
+                OverviewCard.COMPOSITION -> components(snapshot.period(selection.scope)).map { it.second ?: 0 }
+                else -> null
+            }
+        }
+        return WidgetFrame(this, WidgetRenderKey(selection, theme, rows, graph,
+            if (card == OverviewCard.QUOTAS) data?.favoriteLines(favorites, favoriteDisplay, now)?.take(5) else null,
+            favoriteDisplay.takeIf { card == OverviewCard.QUOTAS },
+            phone?.usageError != null || data?.let { it.stale || locallyStale(it.upstreamAt, it.freshnessMs, freshnessAt) } == true))
+    }
+}
+
+internal data class WidgetRenderKey(val selection: WidgetSelection, val theme: AppTheme,
+    val rows: List<Pair<String, String>>?, val graph: Any?, val quota: List<FavoriteQuotaLine>?,
+    val quotaStyle: FavoriteQuotaDisplay?, val cached: Boolean)
+
+internal class WidgetFrame(val model: WidgetView, val key: WidgetRenderKey) {
+    override fun equals(other: Any?) = other is WidgetFrame && key == other.key
+    override fun hashCode() = key.hashCode()
+}
 
 private fun widgetChart(selection: WidgetSelection, data: Snapshot, trendStyle: TrendStyle, interval: TrendInterval,
     accent: Color, candleColors: CandleColors, dark: Boolean): Bitmap? {
@@ -314,6 +398,7 @@ class WidgetConfigurationActivity : ComponentActivity() {
                             try {
                                 storage.write(widgetKey(id), selection)
                                 DashboardWidget().update(this@WidgetConfigurationActivity, manager.getGlanceIdBy(id))
+                                PhoneSync(this@WidgetConfigurationActivity).reconcileBackground()
                                 setResult(Activity.RESULT_OK, result)
                                 finish()
                             } catch (failure: kotlinx.coroutines.CancellationException) {

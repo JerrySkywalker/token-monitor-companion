@@ -64,6 +64,6 @@ fun Reading.boundaryCountdown(now: Instant): String? {
     return "距${boundaryLabel()} $remaining"
 }
 
-fun locallyStale(timestamp: String?, freshnessMs: Long): Boolean = runCatching {
-    Duration.between(Instant.parse(timestamp), Instant.now()).toMillis() > freshnessMs
+fun locallyStale(timestamp: String?, freshnessMs: Long, now: Instant = Instant.now()): Boolean = runCatching {
+    Duration.between(Instant.parse(timestamp), now).toMillis() > freshnessMs
 }.getOrDefault(true)

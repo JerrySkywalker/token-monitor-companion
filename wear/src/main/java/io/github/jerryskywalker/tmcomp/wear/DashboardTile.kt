@@ -12,14 +12,8 @@ import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders.Tile
 import androidx.wear.tiles.TileService
 import io.github.jerryskywalker.tmcomp.core.DeviceStorage
-import io.github.jerryskywalker.tmcomp.core.Mode
-import io.github.jerryskywalker.tmcomp.core.WatchDisplay
-import io.github.jerryskywalker.tmcomp.core.quotaAnnotations
+import io.github.jerryskywalker.tmcomp.core.SyncPerf
 import java.time.Instant
-import io.github.jerryskywalker.tmcomp.core.displayClock
-import io.github.jerryskywalker.tmcomp.core.displayCompactTokens
-import io.github.jerryskywalker.tmcomp.core.locallyStale
-import io.github.jerryskywalker.tmcomp.core.value
 
 class DashboardTile : TileService() {
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest) =
@@ -29,26 +23,10 @@ class DashboardTile : TileService() {
         ready(Resources.Builder().setVersion(RESOURCE_VERSION).build())
 
     private fun buildTile(): Tile {
+        SyncPerf.mark("tile-render")
         val storage = DeviceStorage(this)
         val view = storage.read<WatchView>(WATCH_VIEW) ?: WatchView()
-        val snapshot = view.snapshot
-        val cached = view.config?.paused == true || view.error != null ||
-            snapshot?.let { it.stale || locallyStale(it.upstreamAt, it.freshnessMs) } == true
-        val choice = storage.read<String>("watch_ring_provider")
-        val pin = snapshot?.readings?.firstOrNull { it.id == view.config?.pinnedId }
-        val ring = (choice ?: pin?.toolKey)?.takeIf { it.isNotEmpty() }
-        val display = view.config?.display ?: WatchDisplay()
-        val showQuotaDetails = display.tileResetTime || display.tileResetCredits
-        val provider = ring ?: if (showQuotaDetails) {
-            snapshot?.readings.orEmpty().filter { it.kind == "quota" }
-                .minWithOrNull(compareBy({ it.stale }, { it.toolKey != "codex" }, { it.remainingPercent ?: 101.0 }))?.toolKey
-        } else null
-        val quota = snapshot?.readings.orEmpty().filter { it.toolKey == provider && it.kind == "quota" }
-            .minWithOrNull(compareBy({ it.stale }, { !it.shortWindow }, { it.remainingPercent ?: 101.0 }))
-        val quotaCached = quota?.let { it.stale || locallyStale(it.observedAt, snapshot?.freshnessMs ?: 0) } == true
-        val annotations = if (showQuotaDetails && snapshot != null && quota != null) {
-            snapshot.quotaAnnotations(quota, display.tileResetTime, display.tileResetCredits, Instant.now()).take(2)
-        } else emptyList()
+        val (content, refreshMillis) = view.tilePlan(storage.read<String>(TILE_RING_PROVIDER), Instant.now())
 
         val open = ModifiersBuilders.Clickable.Builder()
             .setId("open-dashboard")
@@ -59,18 +37,11 @@ class DashboardTile : TileService() {
         val text = LayoutElementBuilders.Column.Builder()
             .setHorizontalAlignment(LayoutElementBuilders.HORIZONTAL_ALIGN_CENTER)
             .addContent(line("Tokens · 今天", 12f))
-            .addContent(line(displayCompactTokens(snapshot?.today?.tokens), 23f))
-            .addContent(line("本月 " + displayCompactTokens(snapshot?.month?.tokens), 13f))
-        if (provider != null) text.addContent(line(
-            (quota?.provider ?: pin?.provider ?: provider) + " · " + if (cached || quotaCached) "—" else quota?.value() ?: "—", 11f))
-        annotations.forEach { text.addContent(line(it, 10f)) }
-        val status = when {
-            snapshot == null -> "等待用量"
-            cached -> "离线缓存"
-            view.config?.mode == Mode.DIRECT -> "独立直连"
-            else -> "手机推送"
-        }
-        text.addContent(line(status + " · " + displayClock(snapshot?.upstreamAt), 10f))
+            .addContent(line(content.today, 23f))
+            .addContent(line("本月 " + content.month, 13f))
+        content.quota?.let { text.addContent(line(it, 11f)) }
+        content.annotations.forEach { text.addContent(line(it, 10f)) }
+        text.addContent(line(content.status, 10f))
             .addContent(line("打开看板 ›", 12f, ModifiersBuilders.Modifiers.Builder().setClickable(open).build()))
         val layout = LayoutElementBuilders.Box.Builder()
             .setWidth(DimensionBuilders.expand()).setHeight(DimensionBuilders.expand())
@@ -78,7 +49,7 @@ class DashboardTile : TileService() {
             .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
             .addContent(text.build()).build()
         return Tile.Builder().setResourcesVersion(RESOURCE_VERSION)
-            .setFreshnessIntervalMillis(15 * 60 * 1000L).setTileTimeline(Timeline.fromLayoutElement(layout)).build()
+            .setFreshnessIntervalMillis(refreshMillis).setTileTimeline(Timeline.fromLayoutElement(layout)).build()
     }
 
     private fun line(label: String, size: Float, modifiers: ModifiersBuilders.Modifiers? = null) =
