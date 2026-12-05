@@ -7,7 +7,9 @@ param(
     [string]$Version = "0.13.0",
     [switch]$UseStudioBridge,
     [switch]$Baseline,
-    [switch]$BackgroundOnly
+    [switch]$BackgroundOnly,
+    [ValidateRange(0, 120)][int]$FaultHoldSeconds = 0,
+    [switch]$NotifyEmulatorRestored
 )
 
 . "$PSScriptRoot/relay-avd-ui.ps1"
@@ -210,6 +212,7 @@ try {
     if ($Baseline) { return }
 
     if (!$BackgroundOnly) {
+        $faultStarted = [Diagnostics.Stopwatch]::StartNew()
         WatchRule iptables '-I' $offline
         $cut = $true
         WatchRule iptables '-I' $offlineInput INPUT
@@ -226,6 +229,8 @@ try {
         if ($b -in (RelayLabels $Wear)) { throw 'Watch data advanced with all test transports cut' }
         'PASS gap: phone advanced and watch retained the last snapshot'
 
+        $remaining = $FaultHoldSeconds - $faultStarted.Elapsed.TotalSeconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int]($remaining * 1000)) }
         $started = Get-Date
         Avd $Phone forward --no-rebind $hostSocket tcp:5601
         $cutForward = $false
@@ -233,6 +238,11 @@ try {
         $cut = $false
         WatchRule iptables '-D' $offlineInput INPUT
         $cutInput = $false
+        if ($NotifyEmulatorRestored) {
+            # The normal regression leaves the emulator's system transport to reconnect on its own.
+            Avd $Wear shell am broadcast -a com.google.android.gms.wearable.EMULATOR `
+                --es operation refresh-emulator-connection | Out-Null
+        }
         AwaitPair $true 75
         RelayAwait $Wear "^${b}$" 45
         RelayAwait $Wear '^系统手机同步' 24
