@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -139,17 +140,20 @@ class WatchSync(context: Context) {
         WatchHubResult(phoneLanLabel = label, phoneLanWatchId = id)
     }
 
-    suspend fun chooseLocalMode(mode: Mode) = mutex.withLock {
-        require(!hasGooglePlayServices || hasLanLink() || link() == null) { "此手表的同步模式由手机管理" }
-        if (mode == Mode.PHONE) require(hasLanLink()) { "请先配对手机同步" }
-        else require(storage.credentials() != null) { "请先导入手表 Hub 配置" }
-        val current = view()
-        val config = current.config ?: WatchConfig(id, label)
-        val same = config.mode == mode && (mode == Mode.DIRECT || current.localOnly)
-        save(current.copy(config = config.copy(mode = mode), localOnly = true,
-            snapshot = current.snapshot.takeIf { same }, report = current.report.takeIf { same }, error = null,
-            snapshotReceivedAt = current.snapshotReceivedAt.takeIf { same }, lanOnline = current.lanOnline.takeIf { same }))
-        tickLocked(force = true)
+    suspend fun chooseLocalMode(mode: Mode) {
+        mutex.withLock {
+            require(!hasGooglePlayServices || hasLanLink() || link() == null) { "此手表的同步模式由手机管理" }
+            if (mode == Mode.PHONE) require(hasLanLink()) { "请先配对手机同步" }
+            else require(storage.credentials() != null) { "请先导入手表 Hub 配置" }
+            val current = view()
+            val config = current.config ?: WatchConfig(id, label)
+            val same = config.mode == mode && (mode == Mode.DIRECT || current.localOnly)
+            save(current.copy(config = config.copy(mode = mode), localOnly = true,
+                snapshot = current.snapshot.takeIf { same }, report = current.report.takeIf { same }, error = null,
+                snapshotReceivedAt = current.snapshotReceivedAt.takeIf { same }, lanOnline = current.lanOnline.takeIf { same }))
+            if (mode == Mode.DIRECT) tickLocked(force = true)
+        }
+        if (mode == Mode.PHONE) refreshLan(allowCached = true)
     }
     private fun save(view: WatchView) {
         val previous = view()
@@ -175,15 +179,72 @@ class WatchSync(context: Context) {
         updateDirectSchedule(view())
     }
 
-    internal suspend fun refreshAutomatic(lan: Boolean, allowCached: Boolean): Boolean = mutex.withLock {
+    internal suspend fun refreshDirectAutomatically(allowCached: Boolean): Boolean = mutex.withLock {
         val current = view()
-        val expected = if (lan) Mode.PHONE else Mode.DIRECT
-        if (current.config?.mode != expected || current.config.paused || (lan && !current.localOnly)) return@withLock true
+        if (current.config?.mode != Mode.DIRECT || current.config.paused) return@withLock true
         updateDirectSchedule(current)
-        val interval = if (lan) LAN_POLL_MS else DIRECT_POLL_MS
-        if (!allowCached || !current.hasRecentSnapshot(lan, interval)) tickLocked(force = false)
-        val updated = view()
-        updated.error == null && (!lan || updated.lanOnline == true)
+        if (!allowCached || !current.hasRecentSnapshot(lan = false, DIRECT_POLL_MS)) tickLocked(force = false)
+        view().error == null
+    }
+
+    private fun activeLanOffer(view: WatchView): PhoneLanOffer? =
+        if (view.localOnly && view.config?.mode == Mode.PHONE && !view.config.paused) {
+            storage.protectedValue(LAN_LINK, PhoneLanOffer.serializer())
+        } else null
+
+    internal suspend fun refreshLan(allowCached: Boolean): Boolean = lanReads.withLock read@{
+        var peer: String? = null
+        for (wait in lanFollowUpDelays) {
+            delay(wait)
+            val result = mutex.withLock {
+                val current = view()
+                val offer = activeLanOffer(current) ?: return@read true
+                if (peer == null) {
+                    if (allowCached && current.hasRecentSnapshot(lan = true, LAN_POLL_MS)) return@read true
+                    peer = offer.peerId
+                } else if (peer != offer.peerId) {
+                    return@read true
+                }
+                readLanLocked(current, offer)
+            }
+            when (result) {
+                LanRead.READY -> return@read true
+                LanRead.OFFLINE -> return@read false
+                LanRead.PENDING -> Unit
+            }
+        }
+        true
+    }
+
+    private suspend fun readLanLocked(current: WatchView, offer: PhoneLanOffer): LanRead {
+        stopDirect()
+        try {
+            val data = readPhoneLan(context, offer)
+            val snapshot = data.snapshot
+            val receivedAt = when {
+                snapshot == null -> null
+                snapshot.retrievedAt != current.snapshot?.retrievedAt -> Instant.now().toString()
+                else -> current.snapshotReceivedAt
+            }
+            save(current.copy(snapshot = snapshot, error = null, snapshotReceivedAt = receivedAt, lanOnline = true))
+            publishStatus(if (snapshot == null) WatchStatus.WAITING else WatchStatus.READY)
+            return if (data.refreshPending) LanRead.PENDING else LanRead.READY
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            saveLanOffline(current)
+            return LanRead.OFFLINE
+        }
+    }
+
+    internal suspend fun lanLinkLost() = mutex.withLock {
+        val current = view()
+        if (activeLanOffer(current) != null) saveLanOffline(current)
+    }
+
+    private suspend fun saveLanOffline(current: WatchView) {
+        save(current.copy(error = "手机同步暂不可用", lanOnline = false))
+        publishStatus(WatchStatus.OFFLINE)
     }
 
     internal suspend fun refreshDirectStream(hub: HubConnection, stats: String): Boolean = mutex.withLock {
@@ -203,10 +264,16 @@ class WatchSync(context: Context) {
             (current.error != null || !current.snapshot.recentForBackground(10 * 60_000L))) tickLocked(force = false)
     }
 
-    suspend fun receivePhoneUpdate() = mutex.withLock { tickLocked(force = false, fetchDirect = false) }
+    suspend fun receivePhoneUpdate() = mutex.withLock {
+        if (!view().localOnly) tickLocked(force = false, fetchDirect = false)
+    }
 
     suspend fun refresh() {
         val current = view()
+        if (current.localOnly && current.config?.mode == Mode.PHONE && hasLanLink()) {
+            refreshLan(allowCached = false)
+            return
+        }
         val connection = link()
         if (!hasGooglePlayServices || current.localOnly || current.config?.mode != Mode.PHONE || current.config.paused || connection == null) {
             tick(force = true)
@@ -238,25 +305,8 @@ class WatchSync(context: Context) {
                 publishStatus(WatchStatus.PAUSED, force)
             }
             config.mode == Mode.PHONE -> {
-                val offer = storage.protectedValue(LAN_LINK, PhoneLanOffer.serializer())
-                if (current.localOnly && offer != null) {
-                    stopDirect()
-                    try {
-                        val snapshot = readPhoneLan(context, offer).snapshot
-                        val receivedAt = when {
-                            snapshot == null -> null
-                            snapshot.retrievedAt != current.snapshot?.retrievedAt -> Instant.now().toString()
-                            else -> current.snapshotReceivedAt
-                        }
-                        save(current.copy(snapshot = snapshot, error = null, snapshotReceivedAt = receivedAt, lanOnline = true))
-                        publishStatus(if (snapshot == null) WatchStatus.WAITING else WatchStatus.READY, force)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        save(current.copy(error = "手机同步暂不可用", lanOnline = false))
-                        publishStatus(WatchStatus.OFFLINE, force)
-                    }
-                } else if (!hasGooglePlayServices) {
+                if (current.localOnly && hasLanLink()) return
+                if (!hasGooglePlayServices) {
                     stopDirect()
                     save(current.copy(wearIssue = WearIssue.UNAVAILABLE))
                     publishStatus(WatchStatus.OFFLINE, force)
@@ -547,6 +597,8 @@ class WatchSync(context: Context) {
         private const val SCHEDULE = "hub_schedule_battery_aware"
         private const val REPORT_SEQUENCE = "hub_report_sequence"
         private val mutex = Mutex()
+        private val lanReads = Mutex()
+        private val lanFollowUpDelays = longArrayOf(0, 750, 1_250, 2_000, 3_000, 4_000, 4_000)
         private val phoneContact = RecentPhoneContact()
         private var lastPublishedPacket: WatchPacket? = null
 
@@ -555,6 +607,8 @@ class WatchSync(context: Context) {
         }
     }
 }
+
+private enum class LanRead { READY, PENDING, OFFLINE }
 
 private suspend inline fun <T> checked(block: () -> T): T? = try {
     block()

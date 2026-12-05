@@ -99,7 +99,7 @@ internal class PhoneLanService : Service() {
                                 if (!keepListening) return
                                 try {
                                     servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }) {
-                                        // Authentication has completed. Reply from cache and coalesce Hub reads across requests.
+                                        // Authentication has completed. Let concurrent reads share a single Hub refresh.
                                         val now = SystemClock.elapsedRealtime()
                                         if (refresh?.isActive != true && lastRequestAt?.let { now - it >= 45_000 } != false) {
                                             lastRequestAt = now
@@ -113,12 +113,17 @@ internal class PhoneLanService : Service() {
                                                 }
                                             }
                                         }
+                                        // Leave time for transmission within the legacy client's three-second socket timeout.
+                                        withTimeoutOrNull(1_250L) { refresh?.join() }
+                                        val pending = refresh?.isActive == true
                                         val state = sync.state()
                                         PhoneLanData(state.snapshot?.let { snapshot ->
                                             snapshot.forWatch(null, keepTrends = true, collectorOrder = sync.collectorOrder())
                                                 .let { if (state.usageError == null) it else it.copy(stale = true) }
-                                        })
+                                        }, refreshPending = pending)
                                     }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
                                 } catch (_: Exception) {
                                     // A malformed request affects only its own TCP connection.
                                 } finally {

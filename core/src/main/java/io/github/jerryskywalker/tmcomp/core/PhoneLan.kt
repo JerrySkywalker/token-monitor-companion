@@ -1,6 +1,7 @@
 package io.github.jerryskywalker.tmcomp.core
 
 import android.content.Context
+import android.net.LinkProperties
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import java.io.DataInputStream
@@ -51,7 +52,7 @@ class PhoneLanOffer(val phoneId: String, val peerId: String, val address: String
 }
 
 @Serializable
-data class PhoneLanData(val snapshot: Snapshot? = null)
+data class PhoneLanData(val snapshot: Snapshot? = null, val refreshPending: Boolean = false)
 
 private fun validId(value: String) = value.length == 36 &&
     runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
@@ -64,13 +65,15 @@ private fun privateIpv4(host: String): Inet4Address? {
 }
 
 fun phoneWifiAddress(context: Context): Inet4Address {
-    val (network, manager) = wifiNetwork(context)
-    return manager.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }
-        .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }
+    val (network, manager) = wifiNetwork(context, requireIpv4 = true)
+    return manager.getLinkProperties(network)?.lanIpv4Addresses()?.firstOrNull { it.isSiteLocalAddress }
         ?: throw IOException("请连接可用的 IPv4 Wi‑Fi")
 }
 
-fun servePhoneLan(socket: Socket, peer: (String) -> PhoneLanOffer?, data: () -> PhoneLanData) {
+fun LinkProperties.lanIpv4Addresses(): List<Inet4Address> = linkAddresses.map { it.address }
+    .filterIsInstance<Inet4Address>().filterNot { it.isLinkLocalAddress || it.isLoopbackAddress }
+
+suspend fun servePhoneLan(socket: Socket, peer: (String) -> PhoneLanOffer?, data: suspend () -> PhoneLanData) {
     socket.soTimeout = 2_000
     val input = DataInputStream(socket.getInputStream())
     val output = DataOutputStream(socket.getOutputStream())
@@ -99,7 +102,7 @@ internal fun requestPhoneLan(socket: Socket, offer: PhoneLanOffer): PhoneLanData
 
 suspend fun readPhoneLan(context: Context, offer: PhoneLanOffer): PhoneLanData = withContext(Dispatchers.IO) {
     offer.validate()
-    val (network) = wifiNetwork(context)
+    val (network) = wifiNetwork(context, requireIpv4 = true)
     fun read(address: InetSocketAddress): PhoneLanData = network.socketFactory.createSocket().use {
         it.connect(address, 1_500)
         requestPhoneLan(it, offer)

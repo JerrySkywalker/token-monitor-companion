@@ -30,16 +30,25 @@ class PhoneLanTest {
             for (keys in listOf(listOf("a", "b"), listOf("b", "a"))) {
                 val job = async(Dispatchers.IO) {
                     server.accept().use {
-                        servePhoneLan(it, { offer(7) }, { PhoneLanData(snapshot.forWatch(null, collectorOrder = keys)) })
+                        servePhoneLan(it, { offer(7) }, {
+                            PhoneLanData(snapshot.forWatch(null, collectorOrder = keys), refreshPending = keys.first() == "b")
+                        })
                     }
                 }
-                val received = Socket(loopback, server.localPort).use { requestPhoneLan(it, offer(7)) }.snapshot
+                val response = Socket(loopback, server.localPort).use { requestPhoneLan(it, offer(7)) }
+                val received = response.snapshot
+                assertEquals(keys.first() == "b", response.refreshPending)
                 assertEquals(keys, received?.collectors?.map { it.key })
                 assertEquals(snapshot.retrievedAt, received?.retrievedAt)
                 assertEquals(snapshot.today, received?.today)
                 job.await()
             }
         }
+    }
+
+    @Test
+    fun legacyPhoneResponseDoesNotRequestAFollowUp() {
+        assertFalse(wireJson.decodeFromString<PhoneLanData>("""{"snapshot":null}""").refreshPending)
     }
 
     @Test

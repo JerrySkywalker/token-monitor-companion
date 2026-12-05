@@ -223,10 +223,11 @@ internal fun exchangeWatchTransfer(socket: Socket, code: WatchPairingCode, reque
 }
 
 @Suppress("DEPRECATION") // A cellular or VPN default can coexist with a reachable local Wi-Fi network.
-internal fun wifiNetwork(context: Context): Pair<Network, ConnectivityManager> {
+internal fun wifiNetwork(context: Context, requireIpv4: Boolean = false): Pair<Network, ConnectivityManager> {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val network = manager.allNetworks.firstOrNull {
-        manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true &&
+            (!requireIpv4 || manager.getLinkProperties(it)?.lanIpv4Addresses().orEmpty().isNotEmpty())
     } ?: throw IOException("请连接 Wi‑Fi 后重试")
     return network to manager
 }

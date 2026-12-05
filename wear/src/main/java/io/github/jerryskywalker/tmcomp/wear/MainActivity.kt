@@ -112,7 +112,7 @@ private fun WatchScreen() {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (view.directLive && !credentials.publicStats) {
                 Hub(credentials).refreshWhileVisible(DIRECT_POLL_MS, onStats = { sync.refreshDirectStream(credentials, it) }) {
-                    sync.refreshAutomatic(lan = false, allowCached = true)
+                    sync.refreshDirectAutomatically(allowCached = true)
                 }
             } else {
                 sync.pollWhileVisible(context, lan = false)
