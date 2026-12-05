@@ -116,6 +116,19 @@ function Open-PhoneOverview {
     throw 'Configured phone overview is not available'
 }
 
+function Move-PhoneToBackground {
+    Avd $Phone shell input keyevent KEYCODE_HOME
+    $component = [regex]::Escape("$relayPackage/.mobile.MainActivity")
+    for ($attempt = 0; $attempt -lt 12; $attempt++) {
+        $activity = Avd $Phone shell dumpsys activity activities |
+            Select-String -Pattern "^\s*mActivityComponent=$component\s*$" -Context 0,24 |
+            Select-Object -First 1
+        if ($activity.Context.PostContext -match '^\s*state=STOPPED\b') { return }
+        Start-Sleep -Seconds 1
+    }
+    throw 'Phone activity did not reach STOPPED before publishing the background refresh marker'
+}
+
 $origin = "http://127.0.0.1:$NodePort"
 $auth = @{ Authorization = 'Bearer ' + $env:TMCOMP_FIXTURE_SECRET }
 $health = Invoke-RestMethod "$origin/api/health" -NoProxy
@@ -227,7 +240,7 @@ try {
         Open-Receipts
         'PASS phone UI acknowledges the current watch snapshot revision'
 
-        Avd $Phone shell input keyevent KEYCODE_HOME
+        Move-PhoneToBackground
         $c = Publish-Usage 119
         if ($c -in (RelayLabels $Wear)) { throw 'Phone background data already delivered before the watch requested a refresh' }
         RelayTap $Wear '刷新手表快照'

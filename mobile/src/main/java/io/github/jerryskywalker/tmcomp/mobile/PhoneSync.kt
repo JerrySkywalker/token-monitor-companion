@@ -152,7 +152,23 @@ class PhoneSync(context: Context) {
         syncWatches()
     }
 
-    suspend fun refresh() = mutex.withLock { refreshLocked() }
+    suspend fun refresh(force: Boolean = true) {
+        val requestedAt = SystemClock.elapsedRealtimeNanos()
+        mutex.withLock {
+            if (!force && storage.credentials() == null) return@withLock
+            if (!canReuseRefresh(state(), requestedAt, force)) refreshLocked()
+        }
+    }
+
+    private fun canReuseRefresh(state: PhoneState, requestedAt: Long, force: Boolean): Boolean {
+        if (state.usageError != null || state.snapshot == null) return false
+        val completed = lastCompletedRefresh
+        if (completed != null && completed.first == state.quotaScope && completed.second >= requestedAt) return true
+        if (force) return false
+        val retrieved = runCatching { Instant.parse(state.snapshot.retrievedAt) }.getOrNull() ?: return false
+        val age = Instant.now().toEpochMilli() - retrieved.toEpochMilli()
+        return age in 0 until 45_000
+    }
 
     suspend fun refreshStream(connection: HubConnection, stats: String) = mutex.withLock {
         val current = storage.credentials()
@@ -160,12 +176,7 @@ class PhoneSync(context: Context) {
             current.publicStats == connection.publicStats) refreshLocked(stats)
     }
 
-    suspend fun refreshForPhoneSharing() = mutex.withLock {
-        val last = state().snapshot?.retrievedAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-        if (storage.credentials() != null && (last == null || last.isBefore(Instant.now().minusSeconds(45)))) {
-            refreshLocked()
-        }
-    }
+    suspend fun refreshForPhoneSharing() = refresh(force = false)
 
     private suspend fun refreshLocked(stats: String? = null, skipWatchDelivery: String? = null) {
         val credentials = storage.credentials()
@@ -180,6 +191,7 @@ class PhoneSync(context: Context) {
                 val subscriptions = if (credentials.publicStats) null else fetchSubscriptions(hub, snapshot, previous.subscriptions)
                 rememberSessionTitles(quotaScope, snapshot)
                 save(previous.copy(snapshot = snapshot, usageError = null, quotaScope = quotaScope, subscriptions = subscriptions))
+                lastCompletedRefresh = quotaScope to SystemClock.elapsedRealtimeNanos()
             } else {
                 titles.value = null
                 save(previous.copy(usageError = usage.exceptionOrNull()?.message ?: "Hub 连接暂不可用",
@@ -325,26 +337,31 @@ class PhoneSync(context: Context) {
         else PhoneRefreshReply(error = "手表绑定已失效")
     }
 
-    suspend fun refreshFromWatch(node: String, request: PhoneRefreshRequest): PhoneRefreshReply = mutex.withLock {
+    suspend fun refreshFromWatch(node: String, request: PhoneRefreshRequest): PhoneRefreshReply {
+        val requestedAt = SystemClock.elapsedRealtimeNanos()
+        return mutex.withLock { refreshFromWatchLocked(node, request, requestedAt) }
+    }
+
+    private suspend fun refreshFromWatchLocked(node: String, request: PhoneRefreshRequest, requestedAt: Long): PhoneRefreshReply {
         val watch = state().watches.firstOrNull { it.id == request.watchId }
         val connection = link(request.watchId)
         if (watch == null || connection == null || connection.node != node || connection.binding != request.binding ||
-            watch.mode != Mode.PHONE || watch.paused) return@withLock PhoneRefreshReply(error = "手机同步未启用")
-        if (storage.credentials() == null) return@withLock PhoneRefreshReply(error = "请在手机配置 Hub")
+            watch.mode != Mode.PHONE || watch.paused) return PhoneRefreshReply(error = "手机同步未启用")
+        if (storage.credentials() == null) return PhoneRefreshReply(error = "请在手机配置 Hub")
         val now = SystemClock.elapsedRealtime()
         val last = lastWatchRefresh[connection.binding]
-        if (last == null || now - last >= 5_000) {
+        if (!canReuseRefresh(state(), requestedAt, force = true) && (last == null || now - last >= 5_000)) {
             lastWatchRefresh[connection.binding] = now
             if (attempt { refreshLocked(skipWatchDelivery = watch.id) }.isFailure) {
                 attempt { send(watch, connection, state().snapshot?.copy(stale = true)) }
-                return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
+                return PhoneRefreshReply(error = "手机无法刷新 Hub")
             }
         }
         val state = state()
-        if (state.usageError != null) return@withLock PhoneRefreshReply(error = "手机无法刷新 Hub")
-        val snapshot = state.snapshot ?: return@withLock PhoneRefreshReply(error = "手机暂无可用快照")
+        if (state.usageError != null) return PhoneRefreshReply(error = "手机无法刷新 Hub")
+        val snapshot = state.snapshot ?: return PhoneRefreshReply(error = "手机暂无可用快照")
         send(watch, connection, snapshot)
-        PhoneRefreshReply(revision = snapshot.retrievedAt)
+        return PhoneRefreshReply(revision = snapshot.retrievedAt)
     }
 
     suspend fun remove(watch: WatchConfig) = mutex.withLock {
@@ -389,6 +406,7 @@ class PhoneSync(context: Context) {
     companion object {
         private const val PERIODIC_NAME = "phone-usage"
         private val mutex = Mutex()
+        private var lastCompletedRefresh: Pair<String, Long>? = null
         private val lastWatchRefresh = mutableMapOf<String, Long>()
         private val titles = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
         private val idPattern = Regex("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}")
@@ -416,7 +434,7 @@ private suspend inline fun <T> attempt(block: () -> T): Result<T> = try {
 
 class PhoneWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val error = attempt { PhoneSync(applicationContext).refresh() }.exceptionOrNull()
+        val error = attempt { PhoneSync(applicationContext).refresh(force = false) }.exceptionOrNull()
         return if (error == null || (error is HubException && error.status in 400..499)) Result.success()
         else if (runAttemptCount < 3) Result.retry() else Result.failure()
     }

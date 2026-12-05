@@ -48,10 +48,7 @@ fun hubConnection(address: String, secret: String, allowInsecure: Boolean, publi
 }
 
 class Hub(private val connection: HubConnection) {
-    suspend fun refreshWhileVisible(fallbackMillis: Long, refresh: suspend () -> Unit) =
-        connection.refreshWhileVisible(fallbackMillis, null, refresh)
-
-    suspend fun refreshWhileVisible(fallbackMillis: Long, onStats: suspend (String) -> Unit, refresh: suspend () -> Unit) =
+    suspend fun refreshWhileVisible(fallbackMillis: Long, onStats: suspend (String) -> Boolean, refresh: suspend () -> Unit) =
         connection.refreshWhileVisible(fallbackMillis, onStats, refresh)
 
     internal suspend fun <T> readRelay(path: String, timeout: Int, maxBytes: Int, decode: (String) -> T): T =

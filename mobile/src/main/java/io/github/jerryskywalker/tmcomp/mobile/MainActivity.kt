@@ -337,7 +337,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
             if (next.snapshot != null || next.usageError != null) hubReachable = next.usageError == null
         }
     }
-    LaunchedEffect(lifecycle, credentials?.origin, credentials?.secret) {
+    LaunchedEffect(lifecycle, credentials?.origin, credentials?.secret, credentials?.publicStats) {
         val connection = credentials
         if (connection == null) {
             hubReachable = null
@@ -347,12 +347,17 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch { sync.watchUpdates().collect { sync.observeWatches() } }
             Hub(connection).refreshWhileVisible(60_000, onStats = { raw ->
-                try { sync.refreshStream(connection, raw) }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { /* REST polling can recover the view. */ }
+                try {
+                    sync.refreshStream(connection, raw)
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
             }) {
                 try {
-                    sync.refresh()
+                    sync.refresh(force = false)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -367,7 +372,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 sync.observeWatches()
-                delay(4_000)
+                delay(12_000)
             }
         }
     }

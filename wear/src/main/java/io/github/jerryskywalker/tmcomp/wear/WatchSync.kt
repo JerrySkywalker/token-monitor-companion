@@ -58,6 +58,8 @@ data class WatchView(
     val snapshotReceivedAt: String? = null,
     val lanOnline: Boolean? = null,
     val directCollectorOrders: Map<String, List<String>> = emptyMap(),
+    val directLive: Boolean = false,
+    val directBackground: Boolean = false,
 )
 
 private fun HubConnection.collectorScope() = "$origin|$publicStats"
@@ -135,7 +137,7 @@ class WatchSync(context: Context) {
         val current = view()
         val config = (current.config ?: WatchConfig(id, label)).copy(mode = Mode.PHONE)
         save(current.copy(config = config, localOnly = true, snapshot = null, error = null, report = null, snapshotReceivedAt = null, lanOnline = null))
-        schedule(config.refreshMinutes)
+        stopDirect()
         WatchHubResult(phoneLanLabel = label, phoneLanWatchId = id)
     }
 
@@ -162,6 +164,40 @@ class WatchSync(context: Context) {
 
     suspend fun tick(force: Boolean = false) = mutex.withLock { tickLocked(force) }
 
+    internal suspend fun setDirectRefresh(live: Boolean, background: Boolean) = mutex.withLock {
+        val current = view()
+        save(current.copy(directLive = live, directBackground = background))
+        updateDirectSchedule(view())
+    }
+
+    internal suspend fun refreshAutomatic(lan: Boolean, allowCached: Boolean): Boolean = mutex.withLock {
+        val current = view()
+        val expected = if (lan) Mode.PHONE else Mode.DIRECT
+        if (current.config?.mode != expected || current.config.paused || (lan && !current.localOnly)) return@withLock true
+        updateDirectSchedule(current)
+        val interval = if (lan) LAN_POLL_MS else DIRECT_POLL_MS
+        if (!allowCached || !current.hasRecentSnapshot(lan, interval)) tickLocked(force = false)
+        val updated = view()
+        updated.error == null && (!lan || updated.lanOnline == true)
+    }
+
+    internal suspend fun refreshDirectStream(hub: HubConnection, stats: String): Boolean = mutex.withLock {
+        val current = view()
+        val configured = storage.credentials()
+        if (current.config?.mode != Mode.DIRECT || current.config.paused ||
+            configured?.origin != hub.origin || configured.secret != hub.secret ||
+            configured.publicStats != hub.publicStats) return@withLock false
+        tickLocked(force = false, stats = stats)
+        view().error == null
+    }
+
+    internal suspend fun tickBackground() = mutex.withLock {
+        val current = view()
+        updateDirectSchedule(current)
+        if (current.config?.mode == Mode.DIRECT && !current.config.paused && current.directBackground &&
+            !current.hasRecentSnapshot(lan = false, interval = DIRECT_POLL_MS)) tickLocked(force = false)
+    }
+
     suspend fun receivePhoneUpdate() = mutex.withLock { tickLocked(force = false, fetchDirect = false) }
 
     suspend fun refresh() {
@@ -181,7 +217,7 @@ class WatchSync(context: Context) {
         require(received != null) { "手机已刷新，等待用量快照送达" }
     }
 
-    private suspend fun tickLocked(force: Boolean, fetchDirect: Boolean = true) {
+    private suspend fun tickLocked(force: Boolean, fetchDirect: Boolean = true, stats: String? = null) {
         val previous = view().config
         acceptPhoneData()
         val current = view()
@@ -199,7 +235,7 @@ class WatchSync(context: Context) {
             config.mode == Mode.PHONE -> {
                 val offer = storage.protectedValue(LAN_LINK, PhoneLanOffer.serializer())
                 if (current.localOnly && offer != null) {
-                    schedule(config.refreshMinutes)
+                    stopDirect()
                     try {
                         val snapshot = readPhoneLan(context, offer).snapshot
                         val receivedAt = when {
@@ -239,14 +275,14 @@ class WatchSync(context: Context) {
                 publishStatus(WatchStatus.NEEDS_PAIRING, force)
             }
             else -> {
-                schedule(config.refreshMinutes)
+                updateDirectSchedule(current)
                 val requested = previous?.mode != Mode.DIRECT || previous.paused || previous.refreshRequest != config.refreshRequest
                 if (!fetchDirect && !requested && current.snapshot != null) {
                     publishStatus(if (current.error == null) WatchStatus.READY else WatchStatus.OFFLINE)
                     return
                 }
                 try {
-                    val snapshot = Hub(credentials).snapshot(current.snapshot, extendedTrends = true)
+                    val snapshot = Hub(credentials).snapshotFrom(stats, current.snapshot, extendedTrends = true, includeAnalytics = false)
                         .forWatch(config.pinnedId, keepTrends = true)
                     save(current.copy(snapshot = snapshot, error = null))
                     publishStatus(WatchStatus.READY, force)
@@ -400,7 +436,7 @@ class WatchSync(context: Context) {
         save(current.copy(config = config, snapshot = if (direct) snapshot.forWatch(config.pinnedId, keepTrends = true) else current.snapshot,
             error = null, snapshotReceivedAt = current.snapshotReceivedAt.takeUnless { direct },
             lanOnline = current.lanOnline.takeUnless { direct }))
-        if (direct && !config.paused) schedule(config.refreshMinutes)
+        updateDirectSchedule(view())
         val status = when {
             config.paused -> WatchStatus.PAUSED
             view().snapshot == null -> WatchStatus.WAITING
@@ -470,12 +506,21 @@ class WatchSync(context: Context) {
         }
     }
 
+    private fun updateDirectSchedule(view: WatchView) {
+        val config = view.config
+        if (config?.mode == Mode.DIRECT && !config.paused && view.directBackground && storage.credentials() != null) {
+            schedule(config.refreshMinutes)
+        } else {
+            stopDirect()
+        }
+    }
+
     private fun schedule(minutes: Long) {
         val interval = minutes.coerceIn(15, 1440)
         val old = storage.preferences.getLong(SCHEDULE, 0L)
         if (old == interval) return
         val periodic = PeriodicWorkRequestBuilder<WatchWorker>(interval, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()).build()
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, periodic)
         storage.preferences.edit().putLong(SCHEDULE, interval).apply()
     }
@@ -514,7 +559,7 @@ private suspend inline fun <T> checked(block: () -> T): T? = try {
 
 class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        WatchSync(applicationContext).tick()
+        WatchSync(applicationContext).tickBackground()
         return Result.success()
     }
 }

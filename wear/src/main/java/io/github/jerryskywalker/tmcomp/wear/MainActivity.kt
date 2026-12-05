@@ -56,7 +56,7 @@ private fun WatchScreen() {
     var settingsPage by rememberSaveable { mutableStateOf(WatchSettingsPage.HOME) }
     var importing by remember { mutableStateOf<WatchImportPurpose?>(null) }
     var hub by remember { mutableStateOf<HubConnection?>(null) }
-    var phoneConnected by remember { mutableStateOf<Boolean?>(null) }
+    var systemConnected by remember { mutableStateOf<Boolean?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     fun action(block: suspend () -> Unit) {
@@ -106,11 +106,17 @@ private fun WatchScreen() {
         }
     }
     val direct = config?.mode == Mode.DIRECT && !config.paused
-    LaunchedEffect(lifecycle, direct, hub?.origin, hub?.secret) {
+    LaunchedEffect(lifecycle, direct, view.directLive, hub?.origin, hub?.secret, hub?.publicStats) {
         val credentials = hub ?: return@LaunchedEffect
         if (!direct) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            Hub(credentials).refreshWhileVisible(300_000) { sync.tick() }
+            if (view.directLive && !credentials.publicStats) {
+                Hub(credentials).refreshWhileVisible(DIRECT_POLL_MS, onStats = { sync.refreshDirectStream(credentials, it) }) {
+                    sync.refreshAutomatic(lan = false, allowCached = true)
+                }
+            } else {
+                sync.pollWhileVisible(context, lan = false)
+            }
         }
     }
     val savedLan = sync.hasLanLink()
@@ -118,22 +124,20 @@ private fun WatchScreen() {
     val phoneLan = lanLinked && config?.mode == Mode.PHONE && !config.paused
     LaunchedEffect(lifecycle, phoneLan) {
         if (phoneLan) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                sync.tick()
-                delay(10_000)
-            }
+            sync.pollWhileVisible(context, lan = true)
         }
     }
-    val showPhoneStatus = (usePhoneTransport || lanLinked) && (config?.mode == Mode.PHONE || connection)
+    val phoneConnected = if (lanLinked) view.lanOnline else systemConnected
+    val showPhoneStatus = usePhoneTransport && config?.paused != true && (config?.mode == Mode.PHONE || connection)
     LaunchedEffect(lifecycle, showPhoneStatus, usePhoneTransport, config?.mode) {
         if (!showPhoneStatus) {
-            phoneConnected = null
+            systemConnected = null
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                phoneConnected = sync.phoneConnected(phoneConnected)
-                delay(phoneStatusInterval(phoneConnected))
+                systemConnected = sync.phoneConnected(systemConnected)
+                delay(phoneStatusInterval(systemConnected))
             }
         }
     }
@@ -258,6 +262,18 @@ private fun WatchScreen() {
                         item { Text("手表收到 " + localFetchClock(received), style = MaterialTheme.typography.caption1) }
                     }
                     if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.refresh() } } }
+                    if (config?.mode == Mode.DIRECT) {
+                        if (hub?.publicStats == false) item {
+                            WatchMenuItem("实时直连 · " + if (view.directLive) "开" else "关", !busy) {
+                                action { sync.setDirectRefresh(!view.directLive, view.directBackground) }
+                            }
+                        }
+                        item {
+                            WatchMenuItem("后台直连 · " + if (view.directBackground) "仅非计费网络" else "关", !busy) {
+                                action { sync.setDirectRefresh(view.directLive, !view.directBackground) }
+                            }
+                        }
+                    }
                     if (savedLan && (config?.mode != Mode.PHONE || !lanLinked)) item {
                         WatchMenuItem("使用局域网手机同步", !busy) { action { sync.chooseLocalMode(Mode.PHONE) } }
                     }

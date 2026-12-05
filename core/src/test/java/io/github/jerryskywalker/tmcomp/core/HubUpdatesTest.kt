@@ -12,8 +12,8 @@ class HubUpdatesTest {
             "event: stats\ndata: first line\ndata: second line\n\n" +
             "data: legacy default event\n\n" +
             "event: stats\ndata: incomplete").byteInputStream()
-        var updates = 0
-        readHubEvents(input, { true }) { updates++ }
-        assertEquals(3, updates)
+        val frames = mutableListOf<String>()
+        readRelayFrames(input, { true }) { kind, _ -> frames.add(kind) }
+        assertEquals(listOf("snapshot", "warning", "stats", ""), frames)
     }
 }
