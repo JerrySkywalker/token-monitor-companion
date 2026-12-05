@@ -103,12 +103,13 @@ class WatchSync(context: Context) {
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
-    suspend fun phoneConnected(wasOnline: Boolean?, capabilityChanged: Boolean): Boolean? = mutex.withLock {
+    suspend fun phoneConnected(wasOnline: Boolean?): Boolean? = mutex.withLock {
         val current = view()
         if (current.localOnly && hasLanLink()) return@withLock current.lanOnline.takeIf { current.config?.mode == Mode.PHONE }
         if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-visible-check")
         val connection = link() ?: return@withLock null
-        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty(), capabilityChanged)
+        // The visible safety check must detect loss even when Play services still lists the node.
+        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty(), forceProbe = true)
         if (online && wasOnline != true && current.config?.mode == Mode.PHONE && !current.config.paused) {
             acceptPhoneData()
         }
@@ -123,14 +124,14 @@ class WatchSync(context: Context) {
     }
 
     private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>,
-        capabilityChanged: Boolean = false,
+        forceProbe: Boolean = false,
     ): Boolean {
         if (connection.node !in nodes) {
             phoneContact.lost(connection)
             return false
         }
         if (!view.supportsLinkProbe || view.config?.mode != Mode.PHONE || view.config.paused) return true
-        if (!capabilityChanged && phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
+        if (!forceProbe && phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
         val answered = checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
         if (answered) phoneContact.record(connection, SystemClock.elapsedRealtime()) else phoneContact.lost(connection)
         return answered
