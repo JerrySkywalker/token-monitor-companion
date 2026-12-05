@@ -9,6 +9,7 @@ param(
     [switch]$Baseline,
     [switch]$BackgroundOnly,
     [ValidateRange(0, 120)][int]$FaultHoldSeconds = 0,
+    [switch]$ResetBridgeAtCut,
     [switch]$NotifyEmulatorRestored
 )
 
@@ -18,6 +19,9 @@ AssertAvd $Wear wear
 if (!$env:TMCOMP_FIXTURE_SECRET) { throw 'Set the local synthetic Relay fixture Secret' }
 if ($UseStudioBridge) { $BridgePort = 5601 }
 if (($BridgePort -eq 5601 -and !$UseStudioBridge) -or $BridgePort -eq $NodePort) { throw 'Invalid bridge port' }
+if ($ResetBridgeAtCut -and ($UseStudioBridge -or $NotifyEmulatorRestored)) {
+    throw 'A reset at cut requires the isolated loopback bridge and passive recovery'
+}
 if ((Avd $Wear shell su 0 id -u).Trim() -ne '0') { throw 'The Wear test AVD must support su 0' }
 $expectedVersion = if ($Baseline) { '0.11.0' } else { $Version }
 foreach ($serial in $Phone, $Wear) {
@@ -159,7 +163,9 @@ $allowBridge = @('-d', '10.0.2.2', '-p', 'tcp', '--dport', '5601', '-m', 'commen
 $bridgeDestination = if ($UseStudioBridge) { @('-d', '10.0.2.2') } else { @('-o', 'lo') }
 $bridgeSource = if ($UseStudioBridge) { @('-s', '10.0.2.2') } else { @('-i', 'lo') }
 $offline = $bridgeDestination + @('-p', 'tcp', '--dport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'REJECT', '--reject-with', 'tcp-reset')
-$offlineInput = $bridgeSource + @('-p', 'tcp', '--sport', '5601', '-m', 'comment', '--comment', $tag, '-j', 'DROP')
+$offlineInput = $bridgeSource + @('-p', 'tcp', '--sport', '5601')
+if ($ResetBridgeAtCut) { $offlineInput += @('!', '--tcp-flags', 'RST', 'RST') }
+$offlineInput += @('-m', 'comment', '--comment', $tag, '-j', 'DROP')
 $forward = $false
 $reverse = $false
 $v4 = $false
@@ -203,7 +209,9 @@ try {
     if ($UseStudioBridge) { 'PASS phone Wi-Fi off, only the verified Studio bridge reachable from the watch' }
     else { 'PASS both Wi-Fi radios off, isolated system bridge live, watch Relay and default bridge unreachable' }
 
-    $a = Publish-Usage 36
+    # A retry after an interrupted run must advance the watch's baseline revision.
+    $initialTokens = if ('36' -in (RelayLabels $Wear)) { 37 } else { 36 }
+    $a = Publish-Usage $initialTokens
     RelayAwait $Phone "^${a}$" 34
     RelayAwait $Wear "^${a}$" 42
     $label = if ($Baseline) { '^手机推送' } else { '^系统手机同步' }
@@ -219,6 +227,13 @@ try {
         $cutInput = $true
         Avd $Phone forward --remove $hostSocket
         $cutForward = $true
+        if ($ResetBridgeAtCut) {
+            # Close only existing sockets on the isolated Wear AVD bridge, before measuring recovery.
+            Avd $Wear shell 'su 0 ss -K -nt state established dst 127.0.0.1:5601' | Out-Null
+            $established = (Avd $Wear shell 'su 0 ss -H -nt state established dst 127.0.0.1:5601') -join "`n"
+            if ($established.Trim()) { throw 'The old loopback bridge connection survived the cut' }
+            'PASS bridge fault simulates TCP reset and refusal'
+        }
         $b = Publish-Usage 77
         RelayAwait $Phone "^${b}$" 35
         $check = if ($UseStudioBridge) { '10.0.2.2' } else { '127.0.0.1' }
@@ -231,22 +246,30 @@ try {
 
         $remaining = $FaultHoldSeconds - $faultStarted.Elapsed.TotalSeconds
         if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int]($remaining * 1000)) }
-        $started = Get-Date
+        $recovery = [Diagnostics.Stopwatch]::StartNew()
         Avd $Phone forward --no-rebind $hostSocket tcp:5601
         $cutForward = $false
         WatchRule iptables '-D' $offline
         $cut = $false
         WatchRule iptables '-D' $offlineInput INPUT
         $cutInput = $false
+        "PASS bridge restore operations completed after $($recovery.Elapsed.TotalSeconds.ToString('F2', [cultureinfo]::InvariantCulture)) seconds"
         if ($NotifyEmulatorRestored) {
-            # The normal regression leaves the emulator's system transport to reconnect on its own.
+            'DIAGNOSTIC explicit emulator transport notification at restore'
             Avd $Wear shell am broadcast -a com.google.android.gms.wearable.EMULATOR `
                 --es operation refresh-emulator-connection | Out-Null
         }
+        $until = $recovery.Elapsed.TotalSeconds + 69
+        do {
+            $labels = @(RelayLabels $Wear)
+            $ready = $b -in $labels -and ($labels -match '^系统手机同步')
+            if ($ready) { break }
+            Start-Sleep -Milliseconds 600
+        } while ($recovery.Elapsed.TotalSeconds -lt $until)
+        if (!$ready) { throw 'Watch did not display the new value and online status together' }
+        $recoveryMode = if ($NotifyEmulatorRestored) { 'diagnostic' } else { 'automatic' }
+        "PASS $recoveryMode reconnect and new snapshot after $($recovery.Elapsed.TotalSeconds.ToString('F2', [cultureinfo]::InvariantCulture)) seconds"
         AwaitPair $true 75
-        RelayAwait $Wear "^${b}$" 45
-        RelayAwait $Wear '^系统手机同步' 24
-        "PASS automatic reconnect and new snapshot after $([int]((Get-Date) - $started).TotalSeconds) seconds"
         Open-Receipts
         'PASS phone UI acknowledges the current watch snapshot revision'
 
