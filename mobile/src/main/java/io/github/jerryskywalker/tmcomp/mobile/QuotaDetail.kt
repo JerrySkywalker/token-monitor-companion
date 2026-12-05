@@ -80,7 +80,10 @@ internal fun QuotaDetail(account: QuotaAccount?, scope: String?, snapshot: Snaps
             LedgerLine(label, listOfNotNull(displayNumber(tranche.amount), tranche.currency ?: reading.currency).joinToString(" "))
         }
     }
-    val now = quotaClock().value
+    val timing = remember(reading.boundaryAt) {
+        quotaDisplayTiming(listOf(reading.boundaryAt))
+    }
+    val now = quotaClock(timing).value
     reading.boundaryAt?.let { LedgerLine(reading.boundaryLabel() + "时间", displayClock(it)) }
     reading.boundaryCountdown(now)?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
     reading.resetDescription?.let { Text(it, style = MaterialTheme.typography.bodySmall) }

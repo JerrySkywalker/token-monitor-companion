@@ -286,7 +286,16 @@ internal fun LedgerCard(card: OverviewCard, snapshot: Snapshot, scope: Dashboard
                     }
                 }
                 OverviewCard.QUOTAS -> {
-                    val now = if (favoriteDisplay.showResetTime) quotaClock().value else java.time.Instant.now()
+                    val timing = remember(snapshot, favorites, favoriteDisplay) {
+                        val ids = (favorites ?: snapshot.followedQuotas()).map { it.id }.toSet()
+                        val rows = snapshot.readings.filter { it.kind == "quota" && it.id in ids }
+                        val deadlines = if (favoriteDisplay.showResetTime) rows.map { it.boundaryAt } else emptyList()
+                        val observations = if (favoriteDisplay.showResetCredits && !snapshot.stale) {
+                            rows.mapNotNull { snapshot.resetCreditsFor(it)?.takeUnless { source -> source.stale }?.observedAt }
+                        } else emptyList()
+                        quotaDisplayTiming(deadlines, observations, snapshot.freshnessMs)
+                    }
+                    val now = quotaClock(timing).value
                     val rows = snapshot.favoriteLines(favorites, favoriteDisplay, now)
                     if (rows.isEmpty()) Text("暂无读数") else rows.forEach { FavoriteQuotaRow(it, compact = compact) }
                 }

@@ -7,18 +7,28 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.IBinder
 import android.os.SystemClock
 import io.github.jerryskywalker.tmcomp.core.*
 import java.io.IOException
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.SocketTimeoutException
-import kotlin.time.Duration.Companion.seconds
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -50,9 +60,6 @@ internal class PhoneLanPairs(private val storage: DeviceStorage) {
 internal class PhoneLanService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
-    @Volatile private var listener: ServerSocket? = null
-    @Volatile private var client: Socket? = null
-    @Volatile private var keepListening = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -67,7 +74,6 @@ internal class PhoneLanService : Service() {
         if (job?.isActive != true) {
             val sync = PhoneSync(this)
             active.value = true
-            keepListening = true
             job = scope.launch { listen(storage.installationId, pairs, sync) }
         }
         return START_STICKY
@@ -76,75 +82,106 @@ internal class PhoneLanService : Service() {
     private suspend fun listen(phoneId: String, pairs: PhoneLanPairs, sync: PhoneSync) {
         var refresh: Job? = null
         var lastRequestAt: Long? = null
-        while (keepListening && currentCoroutineContext().isActive) {
-            try {
-                val address = phoneWifiAddress(this)
-                ServerSocket().use { server ->
-                    listener = server
-                    if (!keepListening) return
-                    server.reuseAddress = true
-                    server.bind(InetSocketAddress(address, PHONE_LAN_PORT), 4)
-                    SyncPerf.mark("phone-lan-bind")
-                    server.soTimeout = 1_000
-                    val announcement = runCatching { announcePhone(this, phoneId, server.localPort) }.getOrNull()
-                    try {
-                        while (keepListening && currentCoroutineContext().isActive) {
-                            val socket = try {
-                                server.accept()
-                            } catch (_: SocketTimeoutException) {
-                                SyncPerf.mark("phone-lan-timer")
-                                if (phoneWifiAddress(this) != address) break
-                                continue
-                            }
-                            socket.use {
-                                client = socket
-                                if (!keepListening) return
+        wifiBindings().collectLatest { binding ->
+            SyncPerf.mark("phone-lan-network")
+            if (binding == null) return@collectLatest
+            var retry = 1_000L
+            while (currentCoroutineContext().isActive) {
+                try {
+                    serveOn(binding.second, phoneId, pairs) {
+                        SyncPerf.mark("phone-lan-request")
+                        val now = SystemClock.elapsedRealtime()
+                        if (refresh?.isActive != true && lastRequestAt?.let { now - it >= 45_000 } != false) {
+                            lastRequestAt = now
+                            refresh = scope.launch {
                                 try {
-                                    servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }) {
-                                        SyncPerf.mark("phone-lan-request")
-                                        // Authentication has completed. Let concurrent reads share a single Hub refresh.
-                                        val now = SystemClock.elapsedRealtime()
-                                        if (refresh?.isActive != true && lastRequestAt?.let { now - it >= 45_000 } != false) {
-                                            lastRequestAt = now
-                                            refresh = scope.launch {
-                                                try {
-                                                    sync.refreshForPhoneSharing()
-                                                } catch (cancelled: CancellationException) {
-                                                    throw cancelled
-                                                } catch (_: Exception) {
-                                                    // Future LAN reads can retry while the last snapshot stays available.
-                                                }
-                                            }
-                                        }
-                                        // Leave time for transmission within the legacy client's three-second socket timeout.
-                                        withTimeoutOrNull(1_250L) { refresh?.join() }
-                                        val pending = refresh?.isActive == true
-                                        val state = sync.state()
-                                        PhoneLanData(state.snapshot?.let { snapshot ->
-                                            snapshot.forWatch(null, keepTrends = true, collectorOrder = sync.collectorOrder())
-                                                .let { if (state.usageError == null) it else it.copy(stale = true) }
-                                        }, refreshPending = pending)
-                                    }
+                                    sync.refreshForPhoneSharing()
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
                                 } catch (_: Exception) {
-                                    // A malformed request affects only its own TCP connection.
-                                } finally {
-                                    client = null
+                                    // Future LAN reads can retry while the last snapshot stays available.
                                 }
                             }
                         }
-                    } finally {
-                        announcement?.close()
+                        // Leave time for transmission within the legacy client's three-second socket timeout.
+                        withTimeoutOrNull(1_250L) { refresh?.join() }
+                        val pending = refresh?.isActive == true
+                        val state = sync.state()
+                        PhoneLanData(state.snapshot?.let { snapshot ->
+                            snapshot.forWatch(null, keepTrends = true, collectorOrder = sync.collectorOrder())
+                                .let { if (state.usageError == null) it else it.copy(stale = true) }
+                        }, refreshPending = pending)
                     }
+                } catch (_: IOException) {
+                    // Retry transient bind failures while the same address is still available.
+                    delay(retry)
+                    SyncPerf.mark("phone-lan-timer")
+                    retry = (retry * 2).coerceAtMost(60_000L)
                 }
-            } catch (_: IOException) {
-                // Rebind when Wi-Fi comes back or its address changes.
-            } finally {
-                listener = null
             }
-            delay(2.seconds)
-            SyncPerf.mark("phone-lan-timer")
+        }
+    }
+
+    private fun wifiBindings() = callbackFlow {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val addresses = linkedMapOf<Network, Inet4Address>()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                val address = properties.lanIpv4Addresses().firstOrNull { it.isSiteLocalAddress }
+                if (address == null) addresses.remove(network) else addresses[network] = address
+                trySend(addresses.entries.firstOrNull()?.toPair())
+            }
+
+            override fun onLost(network: Network) {
+                addresses.remove(network)
+                trySend(addresses.entries.firstOrNull()?.toPair())
+            }
+        }
+        manager.registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), callback,
+        )
+        awaitClose { manager.unregisterNetworkCallback(callback) }
+    }.conflate().distinctUntilChanged()
+
+    private suspend fun serveOn(address: Inet4Address, phoneId: String, pairs: PhoneLanPairs,
+        snapshot: suspend () -> PhoneLanData,
+    ) = coroutineScope {
+        ServerSocket().use { server ->
+            server.reuseAddress = true
+            server.bind(InetSocketAddress(address, PHONE_LAN_PORT), 4)
+            SyncPerf.mark("phone-lan-bind")
+            val announcement = runCatching { announcePhone(this@PhoneLanService, phoneId, server.localPort) }.getOrNull()
+            val client = AtomicReference<Socket?>()
+            val accepting = launch {
+                try {
+                    while (isActive) {
+                        server.accept().use { socket ->
+                            client.set(socket)
+                            try {
+                                ensureActive()
+                                servePhoneLan(socket, { id -> pairs.peers().firstOrNull { it.offer.peerId == id }?.offer }, snapshot)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // A malformed request affects only its own TCP connection.
+                            } finally {
+                                client.set(null)
+                            }
+                        }
+                    }
+                } catch (failure: IOException) {
+                    ensureActive()
+                    throw failure
+                }
+            }
+            try {
+                accepting.join()
+            } finally {
+                // Close the blocking IO before waiting for the cancelled accept loop to finish.
+                runCatching { server.close() }
+                runCatching { client.get()?.close() }
+                announcement?.close()
+            }
         }
     }
 
@@ -167,10 +204,7 @@ internal class PhoneLanService : Service() {
 
     override fun onDestroy() {
         active.value = false
-        keepListening = false
         scope.cancel()
-        runCatching { listener?.close() }
-        runCatching { client?.close() }
         super.onDestroy()
     }
 

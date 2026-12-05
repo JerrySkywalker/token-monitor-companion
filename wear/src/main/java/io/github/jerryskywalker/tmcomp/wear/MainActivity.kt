@@ -34,8 +34,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -135,9 +137,16 @@ private fun WatchScreen() {
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                systemConnected = sync.phoneConnected(systemConnected)
-                delay(phoneStatusInterval(systemConnected))
+            val capability = Channel<Unit>(Channel.CONFLATED)
+            launch { sync.phoneCapabilityChanges().collect { capability.trySend(Unit) } }
+            var changed = false
+            var retries = 0
+            while (isActive) {
+                systemConnected = sync.phoneConnected(systemConnected, changed)
+                if (systemConnected == true || changed) retries = 0
+                val interval = phoneStatusInterval(systemConnected, retries)
+                if (systemConnected != true) retries = (retries + 1).coerceAtMost(3)
+                changed = withTimeoutOrNull(interval) { capability.receive() } != null
             }
         }
     }

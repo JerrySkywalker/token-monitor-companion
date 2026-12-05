@@ -99,15 +99,16 @@ class WatchSync(context: Context) {
     fun changes() = storage.changes(WATCH_VIEW).map { view() }
     fun hubChanges() = storage.hubChanges()
     fun phoneUpdates() = flow { emitAll(transport.updates(FROM_PHONE)) }.catch { }
+    fun phoneCapabilityChanges() = transport.capabilityUpdates(PHONE_SYNC_CAPABILITY).catch { }
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
-    suspend fun phoneConnected(wasOnline: Boolean?): Boolean? = mutex.withLock {
+    suspend fun phoneConnected(wasOnline: Boolean?, capabilityChanged: Boolean): Boolean? = mutex.withLock {
         val current = view()
         if (current.localOnly && hasLanLink()) return@withLock current.lanOnline.takeIf { current.config?.mode == Mode.PHONE }
         if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-visible-check")
         val connection = link() ?: return@withLock null
-        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty())
+        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty(), capabilityChanged)
         if (online && wasOnline != true && current.config?.mode == Mode.PHONE && !current.config.paused) {
             acceptPhoneData()
         }
@@ -121,12 +122,17 @@ class WatchSync(context: Context) {
         online
     }
 
-    private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>): Boolean {
-        if (connection.node !in nodes) return false
+    private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>,
+        capabilityChanged: Boolean = false,
+    ): Boolean {
+        if (connection.node !in nodes) {
+            phoneContact.lost(connection)
+            return false
+        }
         if (!view.supportsLinkProbe || view.config?.mode != Mode.PHONE || view.config.paused) return true
-        if (phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
+        if (!capabilityChanged && phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
         val answered = checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
-        if (answered) phoneContact.record(connection, SystemClock.elapsedRealtime())
+        if (answered) phoneContact.record(connection, SystemClock.elapsedRealtime()) else phoneContact.lost(connection)
         return answered
     }
 
@@ -281,7 +287,10 @@ class WatchSync(context: Context) {
         }
         val response = transport.refreshPhone(connection.node, PhoneRefreshRequest(id, connection.binding))
         val revision = requireNotNull(response.revision) { response.error ?: "手机没有返回快照" }
-        tick()
+        mutex.withLock {
+            if (link() == connection) phoneContact.record(connection, SystemClock.elapsedRealtime())
+            tickLocked(force = false)
+        }
         val received = withTimeoutOrNull(8_000) {
             changes().first { it.config?.mode == Mode.PHONE &&
                 it.snapshot?.retrievedAt?.let { at -> canApplyPhoneSnapshot(at, revision) } == true }

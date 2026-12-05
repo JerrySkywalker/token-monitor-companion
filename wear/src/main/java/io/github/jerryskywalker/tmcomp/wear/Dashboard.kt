@@ -25,12 +25,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import io.github.jerryskywalker.tmcomp.core.*
 import java.time.Instant
 import java.time.LocalDate
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val track = Color(0xff293445)
@@ -45,7 +47,7 @@ private val palette = mapOf(
 private fun hue(key: String?) = palette[key?.lowercase()] ?: muted
 private fun fresh(row: Reading, budget: Long, now: Instant): Boolean {
     val boundary = row.boundaryAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
-    return !row.stale && !locallyStale(row.observedAt, budget) && (boundary == null || now.isBefore(boundary))
+    return !row.stale && !locallyStale(row.observedAt, budget, now) && (boundary == null || now.isBefore(boundary))
 }
 @Composable
 internal fun StopWatchDashboard(
@@ -57,21 +59,36 @@ internal fun StopWatchDashboard(
     var quota by rememberSaveable { mutableIntStateOf(0) }
     var cycle by rememberSaveable { mutableStateOf(false) }
     val display = config?.display ?: WatchDisplay()
-    val now by produceState(Instant.now()) {
-        while (true) {
-            value = Instant.now()
-            delay(1_000)
-            SyncPerf.mark("quota-clock-timer")
-        }
-    }
     val waitingForPhone = status == "等待手机连接"
-    val cached = data.stale || locallyStale(data.upstreamAt, data.freshnessMs) ||
+    val forceCached = data.stale ||
         config?.paused == true || waitingForPhone || status.contains("失败") || status.contains("不可达") || status.contains("缓存")
     val ringKey = ringChoice ?: data.readings.firstOrNull { it.id == config?.pinnedId }?.toolKey
     val provider = data.readings.firstOrNull { it.toolKey == ringKey }?.provider ?: ringKey
     val ringCategory = if (cycle) WatchQuotaCategory.CYCLE else WatchQuotaCategory.SHORT
-    val ring = data.readings.filter { it.toolKey == ringKey && it.watchQuotaCategory == ringCategory &&
-        !cached && fresh(it, data.freshnessMs, now) }.mapNotNull { it.remainingPercent }.minOrNull()
+    val category = WatchQuotaCategory.entries[quota]
+    val page = pager.currentPage
+    val ringRows = remember(data.readings, ringKey, ringCategory) {
+        data.readings.filter { it.toolKey == ringKey && it.watchQuotaCategory == ringCategory && it.remainingPercent != null }
+    }
+    val timing = remember(data, page, category, ringRows, forceCached) {
+        val quotaRows = if (page == 1) data.readings.filter { it.watchQuotaCategory == category } else emptyList()
+        val freshEnough = (ringRows + quotaRows).filterNot { it.stale }
+        val sources = quotaRows.mapNotNull { data.resetCreditsFor(it)?.takeUnless { source -> source.stale }?.observedAt }
+        val devices = if (page == 4) data.collectors.filterNot { it.stale }.map { it.updatedAt } else emptyList()
+        val observations = if (forceCached) emptyList() else
+            listOf(data.upstreamAt) + freshEnough.map { it.observedAt } + sources + devices
+        val boundaries = if (forceCached) emptyList() else ringRows.filterNot { it.stale }.map { it.boundaryAt }
+        quotaDisplayTiming(quotaRows.map { it.boundaryAt }, observations, data.freshnessMs, boundaries)
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val now by produceState(Instant.now(), lifecycle, timing) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            timing.updates().collect { value = it }
+        }
+    }
+    val cached = forceCached || locallyStale(data.upstreamAt, data.freshnessMs, now)
+    val ring = if (cached) null else ringRows.filter { fresh(it, data.freshnessMs, now) }
+        .mapNotNull { it.remainingPercent }.minOrNull()
     val cap = if (!ringKey.isNullOrEmpty()) (if (cycle) "周期 " else "短时 ") + provider + " " +
         (ring?.let { displayNumber(it) + "%" } ?: "—") else "Token Monitor".takeIf { pager.currentPage == 0 }
 
@@ -109,8 +126,9 @@ internal fun StopWatchDashboard(
                                         .padding(3.dp), fontSize = 11.sp, color = if (quota == i) bright else muted)
                                 }
                             }
-                            val category = WatchQuotaCategory.entries[quota]
-                            val groups = watchQuotaGroups(data.readings, category, display.quotaOrders[category].orEmpty())
+                            val groups = remember(data.readings, category, display.quotaOrders) {
+                                watchQuotaGroups(data.readings, category, display.quotaOrders[category].orEmpty())
+                            }
                             val sources = data.toolSources.associateBy { it.id to it.accountId }
                             val withoutWindows = if (category == WatchQuotaCategory.SHORT) {
                                 val accountsWithWindows = data.readings.filter { it.kind == "quota" }.map { it.toolKey to it.accountId }.toSet()
@@ -133,7 +151,7 @@ internal fun StopWatchDashboard(
                                 Column(Modifier.fillMaxWidth().padding(bottom = 3.dp)
                                     .background(panel, RoundedCornerShape(6.dp)).padding(horizontal = 5.dp, vertical = 2.dp)) {
                                     WatchRow(device.label, displayCompactTokens(device.today.tokens))
-                                    val stale = cached || device.stale || locallyStale(device.updatedAt, data.freshnessMs)
+                                    val stale = cached || device.stale || locallyStale(device.updatedAt, data.freshnessMs, now)
                                     WatchRow((if (stale) "缓存 " else "上报 ") + displayClock(device.updatedAt),
                                         "月 " + displayCompactTokens(device.month.tokens), if (stale) warning else muted)
                                 }
@@ -196,7 +214,7 @@ private fun WatchProviderQuota(group: WatchQuotaGroup, sources: Map<Pair<String,
             label?.let { Text(it, color = muted, fontSize = 9.sp, lineHeight = 10.sp, maxLines = 1) }
             val source = account.windows.first().accountId?.let { sources[group.id to it] }
             if (account.windows.any { it.kind == "quota" } && (group.id == "codex" || source?.resetCredits != null)) {
-                WatchResetCredits(source?.resetCredits, cached || source?.let { it.stale || locallyStale(it.observedAt, freshness) } == true)
+                WatchResetCredits(source?.resetCredits, cached || source?.let { it.stale || locallyStale(it.observedAt, freshness, now) } == true)
             }
             account.windows.forEach { row -> WatchQuotaWindow(row, cached || !fresh(row, freshness, now), now) }
         }

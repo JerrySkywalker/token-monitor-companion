@@ -40,7 +40,7 @@ fun Snapshot.quotaAnnotations(reading: Reading, showTime: Boolean, showCredits: 
     val credit = source?.resetCredits
     val count = if (showCredits && (reading.toolKey == "codex" || credit != null)) credit.countLabel() else null
     val expiry = credit?.nextExpiry?.takeIf { count != null }?.let { "最近到期 " + displayClock(it) }
-    val cached = source?.let { it.stale || locallyStale(it.observedAt, freshnessMs) } == true || stale
+    val cached = source?.let { it.stale || locallyStale(it.observedAt, freshnessMs, now) } == true || stale
     return listOfNotNull(countdown, count?.let { it + if (cached) " · 缓存" else "" }, expiry)
 }
 

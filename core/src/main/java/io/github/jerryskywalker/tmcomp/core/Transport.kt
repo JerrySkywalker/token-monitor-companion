@@ -123,6 +123,18 @@ class Transport(context: Context) {
         Wearable.getNodeClient(context).connectedNodes.await().map { it.id }.toSet()
     } ?: throw WearTimeout()
 
+    fun capabilityUpdates(name: String) = callbackFlow {
+        val client = Wearable.getCapabilityClient(context)
+        val listener = com.google.android.gms.wearable.CapabilityClient.OnCapabilityChangedListener { trySend(Unit) }
+        val registration = client.addListener(listener, name)
+        try {
+            if (withTimeoutOrNull(4_000) { registration.await(); true } == null) throw WearTimeout()
+            awaitClose { }
+        } finally {
+            registration.addOnSuccessListener { client.removeListener(listener, name) }
+        }
+    }.conflate()
+
     fun updates(prefix: String) = callbackFlow {
         val listener = DataClient.OnDataChangedListener { events ->
             if (events.any { it.dataItem.uri.path?.startsWith(prefix) == true }) trySend(Unit)

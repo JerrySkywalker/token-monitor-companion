@@ -26,10 +26,12 @@ class SystemPhoneStateTest {
         assertEquals(WatchStatus.READY, systemPhoneStatus(true, snapshot.copy(retrievedAt = next)))
     }
 
-    @Test fun slowerPollingRequiresAnOnlinePhone() {
-        assertEquals(4_000L, phoneStatusInterval(null))
-        assertEquals(4_000L, phoneStatusInterval(false))
-        assertEquals(12_000L, phoneStatusInterval(true))
+    @Test fun detectionStartsPromptlyAndRetriesBackOffDuringAnOutage() {
+        assertEquals(4_000L, phoneStatusInterval(null, 0))
+        assertEquals(8_000L, phoneStatusInterval(false, 1))
+        assertEquals(16_000L, phoneStatusInterval(false, 2))
+        assertEquals(30_000L, phoneStatusInterval(false, 12))
+        assertEquals(20_000L, phoneStatusInterval(true, 0))
     }
 
     @Test fun duplicateRevisionIsIdempotentAndAnOlderOneCannotReplaceIt() {
@@ -64,8 +66,10 @@ class SystemPhoneStateTest {
         assertFalse(contact.isRecent(phone, 1000))
         contact.record(phone, 1000)
         assertTrue(contact.isRecent(phone, 1000))
-        assertTrue(contact.isRecent(phone, 10_999))
-        assertFalse(contact.isRecent(phone, 11_000))
+        assertTrue(contact.isRecent(phone, 25_999))
+        assertFalse(contact.isRecent(phone, 26_000))
         assertFalse(contact.isRecent(phone.copy(binding = "new"), 1001))
+        contact.lost(phone)
+        assertFalse(contact.isRecent(phone, 1002))
     }
 }

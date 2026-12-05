@@ -15,7 +15,13 @@ internal fun systemPhoneStatus(connected: Boolean, snapshot: Snapshot?): WatchSt
     else -> WatchStatus.READY
 }
 
-internal fun phoneStatusInterval(online: Boolean?) = if (online == true) 12_000L else 4_000L
+internal fun phoneStatusInterval(online: Boolean?, retries: Int) = when {
+    online == true -> 20_000L
+    retries == 0 -> 4_000L
+    retries == 1 -> 8_000L
+    retries == 2 -> 16_000L
+    else -> 30_000L
+}
 
 internal class RecentPhoneContact {
     private var last: Pair<PhoneLink, Long>? = null
@@ -25,5 +31,9 @@ internal class RecentPhoneContact {
     }
 
     fun isRecent(link: PhoneLink, nowMillis: Long): Boolean =
-        last?.let { (source, atMillis) -> source == link && nowMillis - atMillis in 0 until 10_000 } == true
+        last?.let { (source, atMillis) -> source == link && nowMillis - atMillis in 0 until 25_000 } == true
+
+    fun lost(link: PhoneLink) {
+        if (last?.first == link) last = null
+    }
 }

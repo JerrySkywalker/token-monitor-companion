@@ -205,7 +205,7 @@ internal fun RelayDeviceDetail(snapshot: Snapshot?, key: String?, onActivity: (A
     val quota = quotaAccounts(device.quotaReadings, device.quotaSources)
     if (quota.isNotEmpty()) {
         SettingsHeading("此设备上报的额度与余额")
-        val now = quotaClock().value
+        val now = quotaAccountTime(quota, snapshot.freshnessMs, device.stale)
         quota.forEach { QuotaAccountCard(it, snapshot.freshnessMs, device.stale, now = now) }
     }
     CollectorDiagnostics(snapshot?.copy(collectors = listOf(device)))

@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -16,8 +17,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.jerryskywalker.tmcomp.core.QuotaDisplayTiming
 import io.github.jerryskywalker.tmcomp.core.Reading
-import io.github.jerryskywalker.tmcomp.core.SyncPerf
 import io.github.jerryskywalker.tmcomp.core.boundaryCountdown
 import io.github.jerryskywalker.tmcomp.core.boundaryLabel
 import io.github.jerryskywalker.tmcomp.core.countLabel
@@ -25,17 +29,29 @@ import io.github.jerryskywalker.tmcomp.core.Snapshot
 import io.github.jerryskywalker.tmcomp.core.displayClock
 import io.github.jerryskywalker.tmcomp.core.displayNumber
 import io.github.jerryskywalker.tmcomp.core.locallyStale
+import io.github.jerryskywalker.tmcomp.core.quotaDisplayTiming
 import io.github.jerryskywalker.tmcomp.core.value
 import java.time.Instant
-import kotlinx.coroutines.delay
 
 @Composable
-internal fun quotaClock(): State<Instant> = produceState(Instant.now()) {
-    while (true) {
-        value = Instant.now()
-        delay(1_000)
-        SyncPerf.mark("quota-clock-timer")
+internal fun quotaClock(timing: QuotaDisplayTiming): State<Instant> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    return produceState(Instant.now(), lifecycle, timing) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            timing.updates().collect { value = it }
+        }
     }
+}
+
+@Composable
+internal fun quotaAccountTime(accounts: List<QuotaAccount>, freshnessMs: Long, stale: Boolean): Instant {
+    val timing = remember(accounts, freshnessMs, stale) {
+        val readings = accounts.flatMap { it.readings }
+        val observations = if (stale) emptyList() else readings.filterNot { it.stale }.map { it.observedAt } +
+            accounts.mapNotNull { it.source?.takeIf { source -> source.resetCredits != null && !source.stale }?.observedAt }
+        quotaDisplayTiming(readings.map { it.boundaryAt }, observations, freshnessMs)
+    }
+    return quotaClock(timing).value
 }
 
 internal fun quotaActionLabel(action: String?) = when (action) {
@@ -56,7 +72,7 @@ internal enum class QuotaLayout(val label: String) {
 internal fun QuotaScreen(snapshot: Snapshot?, stale: Boolean, kind: String, layout: QuotaLayout, order: List<String>,
     subscriptions: SubscriptionState?, onSubscription: (io.github.jerryskywalker.tmcomp.core.HubSubscription?) -> Unit,
     onAccount: (String) -> Unit, onKind: (String) -> Unit) {
-    val accounts = snapshot.quotaOrder(kind, order)
+    val accounts = remember(snapshot, kind, order) { snapshot.quotaOrder(kind, order) }
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         val tabs = listOf("quota" to "额度", "balance" to "余额", "spend" to "支出", "subscriptions" to "订阅")
         tabs.forEachIndexed { index, (key, label) ->
@@ -80,7 +96,7 @@ internal fun QuotaScreen(snapshot: Snapshot?, stale: Boolean, kind: String, layo
         "spend" -> "Hub 暂未上报按量支出"
         else -> "Hub 暂未上报额度"
     })
-    val now = quotaClock().value
+    val now = quotaAccountTime(accounts, snapshot.freshnessMs, stale)
     accounts.forEach { account -> QuotaAccountCard(account, snapshot.freshnessMs, stale, layout, now) { onAccount(account.sortId) } }
 }
 
@@ -110,7 +126,7 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
     val source = account.source?.source ?: account.readings.map { it.source }.distinct().singleOrNull()
     val observed = (account.readings.mapNotNull { it.observedAt } + listOfNotNull(account.source?.observedAt))
         .maxOrNull()
-    val sections = quotaSections(account)
+    val sections = remember(account) { quotaSections(account) }
     val typography = MaterialTheme.typography
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val plan = account.account?.takeIf { it.isNotBlank() }
@@ -118,7 +134,7 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
         source?.let(::sourceLabel),
         observed?.let { "观测 " + displayClock(it) },
         "缓存".takeIf { stale || (account.readings.isNotEmpty() && account.readings.all {
-            it.stale || locallyStale(it.observedAt, freshnessMs)
+            it.stale || locallyStale(it.observedAt, freshnessMs, now)
         }) },
     ).joinToString(" · ")
     OutlinedCard(
@@ -157,7 +173,7 @@ internal fun QuotaAccountCard(account: QuotaAccount, freshnessMs: Long, stale: B
             val credits = account.source?.resetCredits
             if (account.providerId == "codex" || credits != null) {
                 val expiry = credits?.nextExpiry?.let { "最近到期 " + displayClock(it) }
-                val old = account.source?.let { it.stale || locallyStale(it.observedAt, freshnessMs) } == true
+                val old = account.source?.let { it.stale || locallyStale(it.observedAt, freshnessMs, now) } == true
                 Text(listOfNotNull(credits.countLabel(), expiry, "缓存".takeIf { (stale || old) && credits != null }).joinToString(" · "),
                     color = secondary, style = typography.labelMedium)
             }
@@ -215,7 +231,7 @@ private fun QuotaWindow(tile: QuotaTile, color: Color, freshnessMs: Long, stale:
     accountSource: String?, modifier: Modifier, dense: Boolean, paired: Boolean = false, inlineMetadata: Boolean = false,
 ) {
     val row = tile.reading
-    val cached = stale || row.stale || locallyStale(row.observedAt, freshnessMs)
+    val cached = stale || row.stale || locallyStale(row.observedAt, freshnessMs, now)
     val percent = row.remainingPercent?.takeIf { row.kind == "quota" && !row.unlimited && row.showMeter }
     val amount = when {
         row.unlimited -> "不限量"
