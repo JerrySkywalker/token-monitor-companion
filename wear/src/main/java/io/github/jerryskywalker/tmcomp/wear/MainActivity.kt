@@ -129,7 +129,14 @@ private fun WatchScreen() {
             sync.pollWhileVisible(context, lan = true)
         }
     }
-    val phoneConnected = if (lanLinked) view.lanOnline else systemConnected
+    val phoneConnected = if (lanLinked) view.lanOnline else {
+        // A snapshot received between checks can already confirm the phone is reachable.
+        when (report?.state.takeIf { config?.mode == Mode.PHONE }) {
+            WatchStatus.READY -> true
+            WatchStatus.OFFLINE -> false
+            else -> systemConnected
+        }
+    }
     val showPhoneStatus = usePhoneTransport && config?.paused != true && (config?.mode == Mode.PHONE || connection)
     LaunchedEffect(lifecycle, showPhoneStatus, usePhoneTransport, config?.mode) {
         if (!showPhoneStatus) {
