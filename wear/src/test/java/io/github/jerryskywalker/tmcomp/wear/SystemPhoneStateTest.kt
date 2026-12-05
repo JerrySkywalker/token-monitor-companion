@@ -74,4 +74,16 @@ class SystemPhoneStateTest {
         contact.lost(phone)
         assertFalse(contact.isRecent(phone, 1002))
     }
+
+    @Test fun aContactReceivedDuringAProbeSupersedesItsOlderResult() {
+        val contact = RecentPhoneContact()
+        val link = PhoneLink("phone", "current")
+        contact.record(link, 1_000)
+        val probeStart = contact.generationFor(link)
+        contact.record(link, 1_000)
+        assertTrue(contact.generationFor(link) > probeStart)
+        assertEquals(0L, contact.generationFor(link.copy(binding = "other")))
+        contact.lost(link)
+        assertEquals(0L, contact.generationFor(link))
+    }
 }

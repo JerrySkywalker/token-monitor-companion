@@ -107,7 +107,9 @@ class Transport(context: Context) {
 
     suspend fun probePhone(node: String, request: PhoneRefreshRequest): Boolean {
         SyncPerf.mark("watch-link-probe")
-        return callPhone(node, PHONE_LINK_PROBE, request, 3_000).error == null
+        val reachable = callPhone(node, PHONE_LINK_PROBE, request, 3_000).error == null
+        if (reachable) SyncPerf.mark("watch-recovery-probe-ok")
+        return reachable
     }
 
     private suspend fun callPhone(node: String, path: String, request: PhoneRefreshRequest, timeout: Long): PhoneRefreshReply {
@@ -137,7 +139,10 @@ class Transport(context: Context) {
 
     fun updates(prefix: String) = callbackFlow {
         val listener = DataClient.OnDataChangedListener { events ->
-            if (events.any { it.dataItem.uri.path?.startsWith(prefix) == true }) trySend(Unit)
+            if (events.any { it.dataItem.uri.path?.startsWith(prefix) == true }) {
+                if (prefix == FROM_PHONE) SyncPerf.mark("watch-item-received")
+                trySend(Unit)
+            }
         }
         val uri = Uri.parse("wear://*$prefix")
         val registration = data.addListener(listener, uri, DataClient.FILTER_PREFIX)

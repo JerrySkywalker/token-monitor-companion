@@ -292,6 +292,7 @@ class PhoneSync(context: Context) {
         if (BuildConfig.DEBUG && deliver) Log.d("TmCompDataLayer",
             "Connected nodes=${nodes.size}, watch items=${packets.size}, " +
                 "node error=${peers.exceptionOrNull()?.let(::wearIssue)}, inbox error=${inbox.exceptionOrNull()?.let(::wearIssue)}")
+        var receivedSnapshotAck = false
         val watches = previous.watches.map { watch ->
             val link = link(watch.id) ?: return@map watch
             val latest = packets.asSequence().filter { (node, packet) ->
@@ -299,6 +300,8 @@ class PhoneSync(context: Context) {
             }.mapNotNull { it.second.report }.filter {
                 it.sequence > (watch.report?.sequence ?: 0L) && it.appliedVersion <= watch.version
             }.maxByOrNull { it.sequence }
+            if (latest?.state == WatchStatus.READY && latest.snapshotRevision != null &&
+                latest.snapshotRevision != watch.report?.snapshotRevision) receivedSnapshotAck = true
             watch.copy(report = latest ?: watch.report,
                 ringProvider = if (latest?.appliedVersion == watch.version) latest.ringProvider else watch.ringProvider)
         }
@@ -309,6 +312,7 @@ class PhoneSync(context: Context) {
         save(previous.copy(watches = watches, available = available,
             connected = connected, systemPeerCount = peers.getOrNull()?.size,
             wearIssue = (peers.exceptionOrNull() ?: inbox.exceptionOrNull())?.let(::wearIssue)))
+        if (receivedSnapshotAck) SyncPerf.mark("phone-confirm-ack")
         for (watch in watches) {
             if (watch.id == skipWatchDelivery) continue
             if (!deliver) {

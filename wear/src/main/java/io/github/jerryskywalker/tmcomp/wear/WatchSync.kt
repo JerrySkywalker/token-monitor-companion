@@ -103,36 +103,52 @@ class WatchSync(context: Context) {
     fun link() = storage.read<PhoneLink>(LINK)
     fun hubOrigin() = storage.credentials()?.origin.orEmpty()
     fun hasLanLink() = storage.preferences.contains(LAN_LINK)
-    suspend fun phoneConnected(wasOnline: Boolean?): Boolean? = mutex.withLock {
-        val current = view()
-        if (current.localOnly && hasLanLink()) return@withLock current.lanOnline.takeIf { current.config?.mode == Mode.PHONE }
-        if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-visible-check")
-        val connection = link() ?: return@withLock null
-        // The visible safety check must detect loss even when Play services still lists the node.
-        val online = bridgeOnline(current, connection, checked { transport.connectedNodes() }.orEmpty(), forceProbe = true)
-        if (online && wasOnline != true && current.config?.mode == Mode.PHONE && !current.config.paused) {
-            acceptPhoneData()
+    suspend fun phoneConnected(wasOnline: Boolean?): Boolean? {
+        val check = mutex.withLock {
+            val current = view()
+            if (current.localOnly) return current.lanOnline.takeIf { current.config?.mode == Mode.PHONE }
+            if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-visible-check")
+            val connection = link() ?: return null
+            VisiblePhoneCheck(connection, current.needsLinkProbe(), phoneContact.generationFor(connection))
         }
-        val latest = view()
-        if (latest.config?.mode == Mode.PHONE && !latest.config.paused) {
-            val status = systemPhoneStatus(online, latest.snapshot)
-            if (latest.report?.state != status || latest.report.snapshotRevision != latest.snapshot?.retrievedAt) {
-                publishStatus(status)
+        // A timed-out MessageClient request must not block an arriving Data Item.
+        val reachable = check.link.node in checked { transport.connectedNodes() }.orEmpty()
+        val online = reachable && (!check.probe || probePhone(check.link))
+        return mutex.withLock {
+            val current = view()
+            if (current.localOnly || link() != check.link || current.needsLinkProbe() != check.probe) return@withLock null
+            val arrivedWhileChecking = phoneContact.generationFor(check.link) > check.contactGeneration
+            if (!arrivedWhileChecking && check.probe) {
+                if (online) phoneContact.record(check.link, SystemClock.elapsedRealtime()) else phoneContact.lost(check.link)
             }
+            val confirmed = online || arrivedWhileChecking
+            if (current.config?.mode == Mode.PHONE && !current.config.paused) {
+                if (online && wasOnline != true && !arrivedWhileChecking) acceptPhoneData()
+                val latest = view()
+                if (link() != check.link || latest.localOnly || latest.config?.mode != Mode.PHONE || latest.config.paused) {
+                    return@withLock null
+                }
+                val status = systemPhoneStatus(confirmed, latest.snapshot)
+                if (latest.report?.state != status || latest.report.snapshotRevision != latest.snapshot?.retrievedAt) {
+                    publishStatus(status)
+                }
+            }
+            confirmed
         }
-        online
     }
 
-    private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>,
-        forceProbe: Boolean = false,
-    ): Boolean {
+    private fun WatchView.needsLinkProbe() = supportsLinkProbe && config?.mode == Mode.PHONE && !config.paused
+
+    private suspend fun probePhone(connection: PhoneLink) =
+        checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
+
+    private suspend fun bridgeOnline(view: WatchView, connection: PhoneLink, nodes: Set<String>): Boolean {
         if (connection.node !in nodes) {
             phoneContact.lost(connection)
             return false
         }
-        if (!view.supportsLinkProbe || view.config?.mode != Mode.PHONE || view.config.paused) return true
-        if (!forceProbe && phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
-        val answered = checked { transport.probePhone(connection.node, PhoneRefreshRequest(id, connection.binding)) } == true
+        if (!view.needsLinkProbe() || phoneContact.isRecent(connection, SystemClock.elapsedRealtime())) return true
+        val answered = probePhone(connection)
         if (answered) phoneContact.record(connection, SystemClock.elapsedRealtime()) else phoneContact.lost(connection)
         return answered
     }
@@ -619,6 +635,8 @@ class WatchSync(context: Context) {
 }
 
 private enum class LanRead { READY, PENDING, OFFLINE }
+
+private data class VisiblePhoneCheck(val link: PhoneLink, val probe: Boolean, val contactGeneration: Long)
 
 private suspend inline fun <T> checked(block: () -> T): T? = try {
     block()

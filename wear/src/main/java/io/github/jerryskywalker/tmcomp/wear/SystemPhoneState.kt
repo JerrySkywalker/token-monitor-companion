@@ -28,16 +28,21 @@ internal fun phoneStatusInterval(online: Boolean?, retries: Int) = when {
 internal const val MAX_PHONE_STATUS_RETRIES = 6
 
 internal class RecentPhoneContact {
-    private var last: Pair<PhoneLink, Long>? = null
+    private data class Contact(val link: PhoneLink, val atMillis: Long, val generation: Long)
+
+    private var last: Contact? = null
+    private var generation = 0L
 
     fun record(link: PhoneLink, atMillis: Long) {
-        last = link to atMillis
+        last = Contact(link, atMillis, ++generation)
     }
 
     fun isRecent(link: PhoneLink, nowMillis: Long): Boolean =
-        last?.let { (source, atMillis) -> source == link && nowMillis - atMillis in 0 until ONLINE_PHONE_CHECK_MS } == true
+        last?.let { it.link == link && nowMillis - it.atMillis in 0 until ONLINE_PHONE_CHECK_MS } == true
+
+    fun generationFor(link: PhoneLink): Long = last?.takeIf { it.link == link }?.generation ?: 0L
 
     fun lost(link: PhoneLink) {
-        if (last?.first == link) last = null
+        if (last?.link == link) last = null
     }
 }
