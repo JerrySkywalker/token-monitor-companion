@@ -54,7 +54,9 @@ Token Monitor Companion 是现有 Token Monitor Hub 的开源客户端。Android
 
 ## 快速开始
 
-以下步骤对应 v0.13.0 的界面。安装旧版时，可查看对应发布标签中的 README。当前检出也可按下文的本地构建步骤安装。
+以下步骤对应 v0.14.0 的界面。安装旧版时，可查看对应发布标签中的 README。当前检出也可按下文的本地构建步骤安装。
+
+StopWatch 蓝牙同步与设备排序见 [v0.14.0 发布版](https://github.com/JerrySkywalker/token-monitor-companion/releases/tag/v0.14.0)。
 
 1. 在发布页下载 Android APK 并安装到 Android 11 或以上的手机。手表需要单独的 Wear OS APK，可通过无线调试安装。下载后用同页的 \`SHA256SUMS.txt\` 核对文件。 [GitHub Releases](https://github.com/JerrySkywalker/token-monitor-companion/releases/latest) · [Wear OS 无线调试](https://developer.android.com/training/wearables/get-started/debug-wifi)
 2. 打开手机 App，点「连接现有 Hub」，填写 Hub 的 HTTPS 地址和 Secret。想先看界面时，可以点「查看示例」。公开 Worker 的用户可在「高级选项」开启「Worker 公开统计」。
@@ -89,6 +91,16 @@ Release 手机和手表 APK 使用同一应用 ID 和发布证书。同签名可
 3. 已绑定手表的额度、趋势和 OLED 设置可从手机手表详情的「显示与实时预览」修改。未使用系统绑定的手表可用「独立手表显示预设」扫码接收显示设置。
 
 配对码有效两分钟。过期后在表端生成新码。Hub 配置通过加密连接传输，两端使用 Android Keystore 保护保存的 Secret。
+
+预发布版支持在缺少 Google Play 服务的手表上使用局域网手机同步和独立直连，已在小米 Watch 5 实测。系统手机同步入口不可用时，可从「连接与同步」选择局域网手机同步。
+
+## StopWatch 蓝牙与设备排序
+
+1. 在支持 BLE 的 StopWatch 上打开「看板设置 → 数据来源 → 手机蓝牙 → 配对手机」。
+2. 在手机里打开「设置 → StopWatch」，找到腕表并在 Android 配对提示中输入表上的配对码。保持同步服务运行即可后台发送快照。需要显示真实设备名称时，在这一页开启「显示设备名称」。
+3. 在手机「设置 → Hub 采集设备」拖动排序。StopWatch 蓝牙同步和 Wear OS 的局域网／系统同步会在下一份快照中沿用手机顺序。Wear OS 独立直连可在「显示设置 → 设备顺序」保存自己的顺序。
+
+[StopWatch 固件和 Relay 设置](https://github.com/JerrySkywalker/m5stack-stopwatch-token-monitor) · [腕表快照协议](docs/embedded-snapshot-v1.md)
 
 ## 常见连接问题
 
