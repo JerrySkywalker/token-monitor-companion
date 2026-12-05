@@ -152,7 +152,7 @@ private fun WatchScreen() {
                 systemConnected = sync.phoneConnected(systemConnected, changed)
                 if (systemConnected == true || changed) retries = 0
                 val interval = phoneStatusInterval(systemConnected, retries)
-                if (systemConnected != true) retries = (retries + 1).coerceAtMost(3)
+                if (systemConnected != true) retries = (retries + 1).coerceAtMost(MAX_PHONE_STATUS_RETRIES)
                 changed = withTimeoutOrNull(interval) { capability.receive() } != null
             }
         }

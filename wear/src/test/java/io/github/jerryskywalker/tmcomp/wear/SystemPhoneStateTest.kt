@@ -28,8 +28,10 @@ class SystemPhoneStateTest {
 
     @Test fun detectionStartsPromptlyAndRetriesBackOffDuringAnOutage() {
         assertEquals(4_000L, phoneStatusInterval(null, 0))
-        assertEquals(8_000L, phoneStatusInterval(false, 1))
-        assertEquals(16_000L, phoneStatusInterval(false, 2))
+        assertEquals(4_000L, phoneStatusInterval(false, 3))
+        assertEquals(8_000L, phoneStatusInterval(false, 4))
+        assertEquals(16_000L, phoneStatusInterval(false, 5))
+        assertEquals(30_000L, phoneStatusInterval(false, MAX_PHONE_STATUS_RETRIES))
         assertEquals(30_000L, phoneStatusInterval(false, 12))
         assertEquals(20_000L, phoneStatusInterval(true, 0))
     }

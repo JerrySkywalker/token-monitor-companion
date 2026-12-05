@@ -17,11 +17,13 @@ internal fun systemPhoneStatus(connected: Boolean, snapshot: Snapshot?): WatchSt
 
 internal fun phoneStatusInterval(online: Boolean?, retries: Int) = when {
     online == true -> 20_000L
-    retries == 0 -> 4_000L
-    retries == 1 -> 8_000L
-    retries == 2 -> 16_000L
+    retries < 4 -> 4_000L
+    retries == 4 -> 8_000L
+    retries == 5 -> 16_000L
     else -> 30_000L
 }
+
+internal const val MAX_PHONE_STATUS_RETRIES = 6
 
 internal class RecentPhoneContact {
     private var last: Pair<PhoneLink, Long>? = null
