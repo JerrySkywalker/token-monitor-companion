@@ -33,10 +33,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 
 internal const val PHONE_VIEW_KEY = "hub_phone_view"
 private const val LINK_PREFIX = "hub_link_"
+private const val DELIVERY_PREFIX = "hub_watch_delivery_"
 
 @Serializable
 data class HubProfile(val id: String, val connection: HubConnection)
@@ -103,6 +105,9 @@ class PhoneSync(context: Context) {
     }
     fun watchUpdates() = transport.updates(FROM_WATCH).catch { }
     private fun link(id: String) = storage.read<WatchLink>(LINK_PREFIX + id)
+    internal fun watchRevision(id: String) = storage.changes(DELIVERY_PREFIX + id).map {
+        storage.read<WatchDelivery>(DELIVERY_PREFIX + id)?.snapshotRevision
+    }
 
     private suspend fun save(value: PhoneState) {
         val scoped = state()
@@ -246,7 +251,7 @@ class PhoneSync(context: Context) {
         val delivered = if (current.usageError == null) snapshot else snapshot.copy(stale = true)
         for (watch in current.watches.filter { it.mode == Mode.PHONE && !it.paused }) {
             val connection = link(watch.id) ?: continue
-            attempt { send(watch, connection, delivered, sendTrends = false) }
+            attempt { send(watch, connection, delivered) }
         }
     }
 
@@ -360,8 +365,7 @@ class PhoneSync(context: Context) {
         val state = state()
         if (state.usageError != null) return PhoneRefreshReply(error = "手机无法刷新 Hub")
         val snapshot = state.snapshot ?: return PhoneRefreshReply(error = "手机暂无可用快照")
-        send(watch, connection, snapshot)
-        return PhoneRefreshReply(revision = snapshot.retrievedAt)
+        return PhoneRefreshReply(revision = send(watch, connection, snapshot))
     }
 
     suspend fun remove(watch: WatchConfig) = mutex.withLock {
@@ -370,6 +374,7 @@ class PhoneSync(context: Context) {
             lastWatchRefresh.remove(it.binding)
         }
         storage.write<WatchLink>(LINK_PREFIX + watch.id, null)
+        storage.write<WatchDelivery>(DELIVERY_PREFIX + watch.id, null)
         val local = state()
         save(local.copy(watches = local.watches.filterNot { it.id == watch.id },
             available = local.available.filterNot { it.id == watch.id }, connected = local.connected - watch.id))
@@ -387,20 +392,36 @@ class PhoneSync(context: Context) {
     }
 
     private suspend fun send(
-        watch: WatchConfig, link: WatchLink, snapshot: Snapshot?, detached: Boolean = false, sendTrends: Boolean = true,
-    ) {
+        watch: WatchConfig, link: WatchLink, snapshot: Snapshot?, detached: Boolean = false,
+    ): String? {
         val usage = snapshot?.takeIf { !detached && watch.mode == Mode.PHONE && !watch.paused }
-        if (usage != null && sendTrends) {
-            val trends = WatchTrendPacket(link.binding, usage.retrievedAt, usage.history.takeLast(366).map { it.copy(tools = emptyList(), models = emptyList()) },
-                usage.trendSamples.takeLast(325).map { it.copy(total = it.total.copy(tools = emptyList()), devices = emptyMap()) })
-            attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(trends)) }
+        val trends = usage?.let {
+            WatchTrendPacket(link.binding, it.retrievedAt, it.history.takeLast(366).map { day ->
+                day.copy(tools = emptyList(), models = emptyList())
+            }, it.trendSamples.takeLast(325).map { sample ->
+                sample.copy(total = sample.total.copy(tools = emptyList()), devices = emptyMap())
+            })
         }
         val payload = PhonePacket(link.binding, storage.credentials()?.origin.orEmpty(), watch.copy(report = null),
             usage?.forWatch(watch.pinnedId, collectorOrder = collectorOrder()), detached,
             sourceProfile = state().quotaScope, supportsLinkProbe = true)
-        transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(payload))
-        if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "phone-packet")
+        val key = DELIVERY_PREFIX + watch.id
+        val previous = storage.read<WatchDelivery>(key)
+        val plan = withContext(Dispatchers.Default) { planWatchDelivery(payload, trends, previous) }
+        if (plan.packet == null && plan.trends == null) return plan.delivery.snapshotRevision
+        // A cancelled Data Layer call may still publish. Keep the intended revision for the next retry.
+        storage.write(key, plan.delivery.copy(pending = true))
+        val trendsReady = plan.trends?.let {
+            attempt { transport.send(PHONE_TRENDS + watch.id, wireJson.encodeToString(it)) }.isSuccess
+        } ?: plan.delivery.trendsReady
+        plan.packet?.let {
+            transport.send(FROM_PHONE + watch.id, wireJson.encodeToString(it))
+            if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "phone-packet")
+        }
+        val sent = plan.delivery.copy(trendsReady = trendsReady)
+        storage.write(key, sent)
         if (detached) attempt { transport.removeOwned(PHONE_TRENDS + watch.id) }
+        return sent.snapshotRevision
     }
 
     companion object {

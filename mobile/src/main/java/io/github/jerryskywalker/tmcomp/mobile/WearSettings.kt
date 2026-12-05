@@ -137,6 +137,7 @@ internal fun WatchSettings(
     connected: Boolean,
     readings: List<Reading>,
     expectedRevision: String?,
+    phoneRetrievedAt: String?,
     hubDataCached: Boolean,
     busy: Boolean,
     onChange: (WatchConfig) -> Unit,
@@ -170,7 +171,7 @@ internal fun WatchSettings(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(watch.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 val details = if (watch.mode == Mode.PHONE) listOfNotNull(
-                    expectedRevision?.let { "手机取数 " + displayClock(it) },
+                    phoneRetrievedAt?.let { "手机取数 " + displayClock(it) },
                     report?.snapshotReceivedAt?.let { "手表收到 " + displayClock(it) }
                         ?: report?.snapshotRevision?.let { "手表确认的取数时间 " + displayClock(it) },
                     "Hub 数据使用缓存".takeIf { hubDataCached },

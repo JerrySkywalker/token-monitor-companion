@@ -157,6 +157,7 @@ class WatchSync(context: Context) {
         val previous = view()
         if (view == previous) return
         storage.write(WATCH_VIEW, view)
+        if (BuildConfig.DEBUG && view.snapshot != previous.snapshot) Log.d("TmCompSyncPerf", "watch-cache-write")
         if (view.snapshot != previous.snapshot || view.config != previous.config || view.error != previous.error) {
             runCatching { TileService.getUpdater(context).requestUpdate(DashboardTile::class.java) }
         }
@@ -209,7 +210,7 @@ class WatchSync(context: Context) {
         }
         val response = transport.refreshPhone(connection.node, PhoneRefreshRequest(id, connection.binding))
         val revision = requireNotNull(response.revision) { response.error ?: "手机没有返回快照" }
-        tick(force = true)
+        tick()
         val received = withTimeoutOrNull(8_000) {
             changes().first { it.config?.mode == Mode.PHONE &&
                 it.snapshot?.retrievedAt?.let { at -> canApplyPhoneSnapshot(at, revision) } == true }

@@ -2,6 +2,7 @@ package io.github.jerryskywalker.tmcomp.core
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.wearable.DataItem
@@ -59,11 +60,20 @@ class Transport(context: Context) {
     private val data = Wearable.getDataClient(this.context)
 
     suspend fun send(path: String, payload: String) {
-        require(payload.encodeToByteArray().size < 90_000) { "手表快照过大" }
+        val bytes = payload.encodeToByteArray().size
+        require(bytes < 90_000) { "手表快照过大" }
         val request = PutDataMapRequest.create(path)
         request.dataMap.putString(PAYLOAD, payload)
         withTimeoutOrNull(4_000) { data.putDataItem(request.asPutDataRequest().setUrgent()).await() }
             ?: throw IOException("手表连接暂不可用")
+        if (Log.isLoggable("TmCompSyncPerf", Log.DEBUG)) {
+            val kind = when {
+                path.startsWith(PHONE_TRENDS) -> "trend"
+                path.startsWith(FROM_PHONE) -> "snapshot"
+                else -> "report"
+            }
+            Log.d("TmCompSyncPerf", "data-item $kind bytes=$bytes")
+        }
     }
 
     suspend fun items(prefix: String): List<Incoming> = withTimeoutOrNull(4_000) {

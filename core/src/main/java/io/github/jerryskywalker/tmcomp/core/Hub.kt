@@ -181,14 +181,16 @@ class Hub(private val connection: HubConnection) {
         runCatching { wireJson.decodeFromString<T>(this) }.getOrElse { throw IOException("无法读取 Hub 数据格式") }
 }
 
+const val TREND_SAMPLE_INTERVAL_MS = 300_000L
+
 private fun captureTrend(snapshot: Snapshot, previous: List<TrendSample>, now: Instant): List<TrendSample> {
     val time = now.toEpochMilli()
     val recent = previous.filter { it.at in (time - 27 * 60 * 60_000L) until time }
     if (snapshot.stale || (snapshot.today.tokens == null && snapshot.today.costUsd == null)) return recent
     // Retain at most one observation every five minutes, within the latest wall-clock day.
-    val slot = time / 300_000
+    val slot = time / TREND_SAMPLE_INTERVAL_MS
     fun Period.counter(maxTools: Int) = TrendCounter(tokens, costUsd, tools.take(maxTools).map { it.copy(costUsd = null) })
     val sample = TrendSample(time, snapshot.today.counter(40),
         snapshot.collectors.filterNot { it.stale }.associate { it.key to it.today.counter(12) })
-    return (recent.filter { it.at / 300_000 < slot } + sample).takeLast(325)
+    return (recent.filter { it.at / TREND_SAMPLE_INTERVAL_MS < slot } + sample).takeLast(325)
 }
