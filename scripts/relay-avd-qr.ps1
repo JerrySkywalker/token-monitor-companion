@@ -13,7 +13,7 @@ AssertAvd $Wear wear
 $watchEntry = if ($PhoneLan) { '配对局域网手机同步' } else { '从手机导入 Hub' }
 $scanEntry = if ($PhoneLan) { '从图片配对手机同步' } else { '从图片识别配对码' }
 $submit = if ($PhoneLan) { '配对并启动同步' } else { '发送 Hub 配置' }
-$ack = if ($PhoneLan) { '^停止局域网同步$' } else { '^手表已验证 Hub$' }
+$ack = if ($PhoneLan) { '^停止局域网同步$' } else { '^手表已(?:验证|保存) Hub$' }
 function AvdWifiAddress($Serial) {
     $address = (Avd $Serial shell 'ip -o -4 addr show wlan0') -join ''
     if ($address -match 'inet\s+([0-9.]+)/') { return $Matches[1] }
@@ -50,7 +50,7 @@ $labels = RelayLabels $Wear
 if ($labels -contains '从手机取数' -or $labels -contains '连接手表') {
     RelayScrollFind $Wear $(if ($PhoneLan) { '从手机取数' } else { '手表自己取数' })
     RelayTap $Wear $(if ($PhoneLan) { '从手机取数' } else { '手表自己取数' })
-} elseif ((Avd $Wear shell dumpsys package $relayPackage | Select-String 'versionName=0\.13\.0$')) {
+} else {
     RelayScrollFind $Wear '连接引导'
     RelayTap $Wear '连接引导'
     $path = if ($PhoneLan) { '从手机取数' } else { '手表自己取数' }
@@ -99,7 +99,16 @@ try {
     RelayTapNode $Phone $picture
     $null = RelayAwait $Phone ('^' + [regex]::Escape($submit) + '$') 18
     RelayTap $Phone $submit
-    $null = RelayAwait $Phone $ack 30
+    $confirmed = RelayAwait $Phone $ack 30
+    $wearLabels = RelayLabels $Wear
+    if ($confirmed -eq '手表已保存 Hub' -or ($PhoneLan -and '连接与同步' -in $wearLabels)) {
+        if ('刷新手表快照' -in $wearLabels) {
+            RelayTap $Wear '刷新手表快照'
+        } else {
+            RelayScrollFind $Wear '刷新'
+            RelayTap $Wear '刷新'
+        }
+    }
     $null = RelayAwait $Wear ('^' + [regex]::Escape($WatchTokens) + '$') 25
     'PASS QR image import, encrypted transfer and live Wear read'
 } finally {

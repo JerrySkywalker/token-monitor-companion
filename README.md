@@ -47,14 +47,14 @@ Open **Settings → Token Monitor Hub → Hub details** to inspect the relay typ
 
 Open **Activity → Sessions** for date, device, and tool filters. When an official relay publishes daily detail pages, the app fills in sessions omitted from its summary. Projects can retrieve paged lifetime rollups. Coverage labels identify the supplying devices. Official shared settings are available from Hub details.
 
-The Wear OS settings can also read a valid pairing code from an image. The phone sends the configuration over encrypted local Wi-Fi and shows confirmation after the watch verifies the Hub.
+The Wear OS settings can also read a valid pairing code from an image. The phone sends the configuration over encrypted local Wi-Fi and confirms that the watch saved it.
 
 [Relay interface coverage and emulator setup](docs/RELAY.md)
 
 
 ## Quick start
 
-These steps follow the v0.14.0 screens. For an older release, use the README at that release's tag. The local build steps below also work for this checkout.
+These steps follow the current checkout. For a released APK, use the README at its release tag.
 
 StopWatch support and device ordering are available in the
 [v0.14.0 release](https://github.com/JerrySkywalker/token-monitor-companion/releases/tag/v0.14.0).
@@ -73,22 +73,24 @@ The Release APKs share a package ID and signing certificate. Updates signed with
 | Local phone sync | Phone app | Both devices can reach each other on the same Wi-Fi. |
 | Direct mode | Watch app | The watch can reach the Hub over its available network. |
 
+The watch defaults to **Low power**. Opening the dashboard or Tile shows saved usage. Tap the source and time at the bottom of the dashboard or **Refresh** in **Settings → Connection and sync** to fetch. Choose **Refresh mode → High power** and confirm to enable automatic sync. Direct mode can also refresh in the background on an unmetered network in High power.
+
 ### System phone sync
 
 1. Pair the devices in the phone's system watch companion. In Token Monitor on the watch, select **Get usage from phone** (从手机取数). On a configured watch, reopen it from **Settings → Connection and sync → Connection guide**.
 2. On the phone, open **Settings → Wear OS → Connect a watch → Get usage from phone**. Select **Find watch**, then bind the discovered device.
-3. The watch opens its dashboard when it receives the first snapshot. **Synced** (已同步) in the phone's watch detail means the watch acknowledged the snapshot. Cached data remains available during an interruption. [Wear OS Data Layer](https://developer.android.com/training/wearables/data/overview)
+3. Tap **Refresh** on the watch to fetch the first snapshot in Low power. **Synced** (已同步) in the phone's watch detail means the watch acknowledged the snapshot. Cached data remains available during an interruption. [Wear OS Data Layer](https://developer.android.com/training/wearables/data/overview)
 
 ### Local phone sync
 
 1. Join the same reachable Wi-Fi on both devices. Under **Get usage from phone** on the watch, select **Pair local phone sync** (配对局域网手机同步).
 2. On the phone, open **Settings → Wear OS → Connect a watch → Get usage from phone → Use local sync**. Scan the code or open a valid QR image, then choose **Pair and start sync**.
-3. The phone provides snapshots while its foreground sync service is running. Start or stop the service and manage the watch under **Settings → Wear OS**.
+3. The phone provides snapshots while its foreground sync service is running. Tap **Refresh** on the watch to fetch in Low power. Start or stop the service and manage the watch under **Settings → Wear OS**.
 
 ### Direct mode and display settings
 
 1. Choose **Watch fetches directly** (手表自己取数) in the watch's connection guide. Enter the Hub configuration on the watch or select **Import Hub from phone** (从手机导入 Hub).
-2. To import by QR, join the same reachable Wi-Fi on both devices. On the phone open **Settings → Wear OS → Connect a watch → Watch fetches directly**, scan the watch code and select **Send Hub configuration**. The watch verifies the Hub before confirming.
+2. To import by QR, join the same reachable Wi-Fi on both devices. On the phone open **Settings → Wear OS → Connect a watch → Watch fetches directly**, scan the watch code and select **Send Hub configuration**. In Low power, tap **Refresh** on the watch to verify the saved connection and fetch usage.
 3. For a system-bound watch, adjust quotas, chart options and OLED theme in **Display and live preview** in the phone's watch details. For a watch without system sync, use **Standalone watch display preset** and scan its display-setup QR code.
 
 Pairing codes are valid for two minutes. Generate a fresh code on the watch if one expires. Configuration travels over an encrypted connection and the app protects stored Hub credentials with Android Keystore.

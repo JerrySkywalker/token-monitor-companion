@@ -6,6 +6,9 @@ import io.github.jerryskywalker.tmcomp.core.Report
 import io.github.jerryskywalker.tmcomp.core.Snapshot
 import io.github.jerryskywalker.tmcomp.core.WatchConfig
 import io.github.jerryskywalker.tmcomp.core.WatchStatus
+import io.github.jerryskywalker.tmcomp.core.wireJson
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -25,12 +28,27 @@ class TileContentTest {
     }
 
     @Test fun tileSchedulesOnlyAnActualExpiryAndShowsCacheWhenPhoneDisconnects() {
-        assertEquals(600_001L, view.tilePlan(null, now).refreshMillis)
-        val expired = view.tilePlan(null, now.plusSeconds(601))
+        val automatic = view.copy(refreshMode = WatchRefreshMode.HIGH)
+        assertEquals(600_001L, automatic.tilePlan(null, now).refreshMillis)
+        val expired = automatic.tilePlan(null, now.plusSeconds(601))
         assertEquals(0L, expired.refreshMillis)
         assertEquals("离线缓存", expired.content.status)
-        val offline = view.copy(report = Report(0, 1, Mode.PHONE, WatchStatus.OFFLINE)).tilePlan(null, now)
+        val offline = automatic.copy(report = Report(0, 1, Mode.PHONE, WatchStatus.OFFLINE)).tilePlan(null, now)
         assertEquals(expired, offline)
         assertEquals(0L, WatchView().tilePlan(null, now).refreshMillis)
+    }
+
+    @Test fun lowPowerTileShowsSavedUsageWithoutAskingForAScheduledUpdate() {
+        val low = view.tilePlan(null, now)
+        assertEquals("42", low.content.today)
+        assertEquals(0L, low.refreshMillis)
+    }
+
+    @Test fun oldViewDefaultsToLowPowerAndExplicitChoiceIsRestored() {
+        val old = """{"localOnly":true,"directLive":true,"directBackground":true}"""
+        val restored = wireJson.decodeFromString<WatchView>(old)
+        assertEquals(WatchView(localOnly = true, refreshMode = WatchRefreshMode.LOW), restored)
+        val optedIn = view.copy(refreshMode = WatchRefreshMode.HIGH)
+        assertEquals(optedIn, wireJson.decodeFromString<WatchView>(wireJson.encodeToString(optedIn)))
     }
 }

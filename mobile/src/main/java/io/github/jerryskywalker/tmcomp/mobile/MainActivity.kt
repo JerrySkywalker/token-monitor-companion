@@ -248,7 +248,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
     val lanPairs = remember(sync) { PhoneLanPairs(sync.storage) }
     var lanPeers by remember { mutableStateOf(lanPairs.peers()) }
     val lanRunning by PhoneLanService.running.collectAsState()
-    var importedWatchHub by remember { mutableStateOf<String?>(null) }
+    var importedWatchHub by remember { mutableStateOf<WatchHubResult?>(null) }
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let { contents ->
             runCatching { WatchPairingCode.parse(contents) }
@@ -929,7 +929,7 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                 })
         } else {
         AlertDialog(onDismissRequest = { watchCode = null }, title = { Text("发送 Hub 配置到手表？") },
-            text = { Text("将手机保存的 Hub 地址和 Secret 发送到刚刚扫码的手表。手表验证后即可独立直连。\n\n" + hub?.origin.orEmpty()) },
+            text = { Text("将手机保存的 Hub 地址和 Secret 发送到刚刚扫码的手表。\n\n" + hub?.origin.orEmpty()) },
             dismissButton = { TextButton({ watchCode = null }) { Text("取消") } },
             confirmButton = {
                 Button(enabled = !busy, onClick = {
@@ -938,15 +938,17 @@ private fun PhoneScreen(widget: WidgetSelection?, theme: AppTheme, setTheme: (Ap
                         val savedHub = requireNotNull(sync.storage.credentials()) { "请先配置手机的 Hub" }
                         val reply = sendWatchHub(context, code, savedHub)
                         require(reply.origin == savedHub.origin) { reply.error ?: "手表未确认 Hub 配置" }
-                        importedWatchHub = savedHub.origin
+                        importedWatchHub = reply
                     }
                 }) { Text("发送 Hub 配置") }
             })
         }
     }
-    importedWatchHub?.let { address ->
-        AlertDialog(onDismissRequest = { importedWatchHub = null }, title = { Text("手表已验证 Hub") },
-            text = { Text("手表已保存配置并可独立取数。\n\n" + address) },
+    importedWatchHub?.let { reply ->
+        val hint = if (reply.hubPendingRefresh) "请在手表点「刷新」，验证连接并获取用量。" else "手表已保存配置并可独立取数。"
+        AlertDialog(onDismissRequest = { importedWatchHub = null },
+            title = { Text(if (reply.hubPendingRefresh) "手表已保存 Hub" else "手表已验证 Hub") },
+            text = { Text(hint + "\n\n" + reply.origin.orEmpty()) },
             confirmButton = { TextButton({ importedWatchHub = null }) { Text("完成") } })
     }
     confirmRemove?.let { watch ->

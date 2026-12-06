@@ -55,7 +55,9 @@ private fun WatchScreen() {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var connection by rememberSaveable { mutableStateOf(false) }
-    var settingsPage by rememberSaveable { mutableStateOf(WatchSettingsPage.HOME) }
+    var settingsPage by rememberSaveable {
+        mutableStateOf(if (view.config != null && view.snapshot == null) WatchSettingsPage.CONNECTION else WatchSettingsPage.HOME)
+    }
     var importing by remember { mutableStateOf<WatchImportPurpose?>(null) }
     var hub by remember { mutableStateOf<HubConnection?>(null) }
     var systemConnected by remember { mutableStateOf<Boolean?>(null) }
@@ -84,8 +86,8 @@ private fun WatchScreen() {
             promptHubSecret(context) { secret ->
                 action {
                     sync.configureLocalHub(hubConnection(address, secret, BuildConfig.DEBUG))
-                    settingsPage = WatchSettingsPage.HOME
-                    connection = false
+                    settingsPage = WatchSettingsPage.CONNECTION
+                    connection = true
                 }
             }
         }
@@ -99,20 +101,22 @@ private fun WatchScreen() {
     val activePage = if (config == null && settingsPage == WatchSettingsPage.HOME) WatchSettingsPage.SETUP else settingsPage
     LaunchedEffect(sync) { sync.changes().collect { view = it } }
     LaunchedEffect(sync) { sync.hubChanges().collect { hub = it } }
+    LaunchedEffect(sync) { sync.applyRefreshPolicy() }
+    val autoRefresh = view.refreshMode == WatchRefreshMode.HIGH
     val usePhoneTransport = sync.hasGooglePlayServices && !view.localOnly
-    LaunchedEffect(lifecycle, usePhoneTransport) {
-        if (!usePhoneTransport) return@LaunchedEffect
+    LaunchedEffect(lifecycle, usePhoneTransport, autoRefresh) {
+        if (!usePhoneTransport || !autoRefresh) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             sync.receivePhoneUpdate()
             sync.phoneUpdates().collect { sync.receivePhoneUpdate() }
         }
     }
-    val direct = config?.mode == Mode.DIRECT && !config.paused
-    LaunchedEffect(lifecycle, direct, view.directLive, hub?.origin, hub?.secret, hub?.publicStats) {
+    val direct = autoRefresh && config?.mode == Mode.DIRECT && !config.paused
+    LaunchedEffect(lifecycle, direct, hub?.origin, hub?.secret, hub?.publicStats) {
         val credentials = hub ?: return@LaunchedEffect
         if (!direct) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            if (view.directLive && !credentials.publicStats) {
+            if (!credentials.publicStats) {
                 Hub(credentials).refreshWhileVisible(DIRECT_POLL_MS, onStats = { sync.refreshDirectStream(credentials, it) }) {
                     sync.refreshDirectAutomatically(allowCached = true)
                 }
@@ -123,7 +127,7 @@ private fun WatchScreen() {
     }
     val savedLan = sync.hasLanLink()
     val lanLinked = view.localOnly && savedLan
-    val phoneLan = lanLinked && config?.mode == Mode.PHONE && !config.paused
+    val phoneLan = autoRefresh && lanLinked && config?.mode == Mode.PHONE && !config.paused
     LaunchedEffect(lifecycle, phoneLan) {
         if (phoneLan) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             sync.pollWhileVisible(context, lan = true)
@@ -137,7 +141,7 @@ private fun WatchScreen() {
             else -> systemConnected
         }
     }
-    val showPhoneStatus = usePhoneTransport && config?.paused != true && (config?.mode == Mode.PHONE || connection)
+    val showPhoneStatus = autoRefresh && usePhoneTransport && config?.paused != true && (config?.mode == Mode.PHONE || connection)
     LaunchedEffect(lifecycle, showPhoneStatus, usePhoneTransport, config?.mode) {
         if (!showPhoneStatus) {
             systemConnected = null
@@ -161,6 +165,8 @@ private fun WatchScreen() {
         when (settingsPage) {
             WatchSettingsPage.RING -> settingsPage = WatchSettingsPage.DISPLAY
             WatchSettingsPage.COLLECTORS -> settingsPage = WatchSettingsPage.DISPLAY
+            WatchSettingsPage.REFRESH_MODE -> settingsPage = WatchSettingsPage.CONNECTION
+            WatchSettingsPage.CONFIRM_HIGH -> settingsPage = WatchSettingsPage.REFRESH_MODE
             WatchSettingsPage.SETUP_PHONE, WatchSettingsPage.SETUP_DIRECT -> settingsPage = WatchSettingsPage.SETUP
             WatchSettingsPage.SETUP -> settingsPage = WatchSettingsPage.HOME
             WatchSettingsPage.HOME -> if (snapshot != null) connection = false
@@ -199,10 +205,13 @@ private fun WatchScreen() {
             rotaryScrollableBehavior = RotaryScrollableDefaults.behavior(listState, hapticFeedbackEnabled = rotaryHaptics),
         ) {
             item { Text(activePage.label, style = MaterialTheme.typography.title3, textAlign = TextAlign.Center) }
-            if (activePage != WatchSettingsPage.HOME && !(activePage == WatchSettingsPage.SETUP && config == null)) {
-                val label = if (activePage == WatchSettingsPage.SETUP_PHONE || activePage == WatchSettingsPage.SETUP_DIRECT) {
-                    "返回连接方式"
-                } else "返回设置"
+            if (activePage != WatchSettingsPage.HOME && activePage != WatchSettingsPage.CONFIRM_HIGH &&
+                !(activePage == WatchSettingsPage.SETUP && config == null)) {
+                val label = when (activePage) {
+                    WatchSettingsPage.SETUP_PHONE, WatchSettingsPage.SETUP_DIRECT -> "返回连接方式"
+                    WatchSettingsPage.REFRESH_MODE -> "返回连接与同步"
+                    else -> "返回设置"
+                }
                 item { CompactChip(onClick = ::backFromSettings, label = { Text(label) }) }
             }
             when (activePage) {
@@ -222,6 +231,18 @@ private fun WatchScreen() {
                         item { SetupHint(view.wearIssue?.label ?: if (sync.link() == null) "等待手机 App 绑定" else
                             if (snapshot == null) "等待首份用量快照" else "已收到手机用量") }
                         item { WatchMenuItem("重新查找手机", !busy) { action { sync.enablePhoneDiscovery() } } }
+                        item {
+                            WatchMenuItem("刷新", !busy) {
+                                action {
+                                    sync.refresh()
+                                    if (sync.view().snapshot != null) {
+                                        settingsPage = WatchSettingsPage.HOME
+                                        connection = false
+                                    }
+                                }
+                            }
+                        }
+                        error?.let { failure -> item { SetupHint(failure) } }
                     } else {
                         item { SetupHint(WearIssue.UNAVAILABLE.label) }
                     }
@@ -237,8 +258,8 @@ private fun WatchScreen() {
                             WatchMenuItem("使用已保存的 Hub", !busy) {
                                 action {
                                     sync.chooseLocalMode(Mode.DIRECT)
-                                    settingsPage = WatchSettingsPage.HOME
-                                    connection = false
+                                    settingsPage = WatchSettingsPage.CONNECTION
+                                    connection = true
                                 }
                             }
                         }
@@ -277,18 +298,19 @@ private fun WatchScreen() {
                     view.snapshotReceivedAt?.takeIf { config?.mode == Mode.PHONE }?.let { received ->
                         item { Text("手表收到 " + localFetchClock(received), style = MaterialTheme.typography.caption1) }
                     }
-                    if (config != null) item { WatchMenuItem("刷新", !busy) { action { sync.refresh() } } }
-                    if (config?.mode == Mode.DIRECT) {
-                        if (hub?.publicStats == false) item {
-                            WatchMenuItem("实时直连 · " + if (view.directLive) "开" else "关", !busy) {
-                                action { sync.setDirectRefresh(!view.directLive, view.directBackground) }
-                            }
-                        }
+                    if (config != null) {
                         item {
-                            WatchMenuItem("后台直连 · " + if (view.directBackground) "仅非计费网络" else "关", !busy) {
-                                action { sync.setDirectRefresh(view.directLive, !view.directBackground) }
+                            WatchMenuItem("刷新", !busy) {
+                                action {
+                                    sync.refresh()
+                                    if (snapshot == null && sync.view().snapshot != null) {
+                                        settingsPage = WatchSettingsPage.HOME
+                                        connection = false
+                                    }
+                                }
                             }
                         }
+                        item { WatchMenuItem("刷新模式 · ${view.refreshMode.label}", !busy) { settingsPage = WatchSettingsPage.REFRESH_MODE } }
                     }
                     if (savedLan && (config?.mode != Mode.PHONE || !lanLinked)) item {
                         WatchMenuItem("使用局域网手机同步", !busy) { action { sync.chooseLocalMode(Mode.PHONE) } }
@@ -308,6 +330,39 @@ private fun WatchScreen() {
                     report?.hubOrigin?.let { address ->
                         item { Text(address, textAlign = TextAlign.Center, style = MaterialTheme.typography.caption2) }
                     }
+                }
+                WatchSettingsPage.REFRESH_MODE -> {
+                    for (mode in WatchRefreshMode.entries) {
+                        val selected = view.refreshMode == mode
+                        item {
+                            Chip(
+                                onClick = {
+                                    if (mode == WatchRefreshMode.HIGH && !selected) {
+                                        settingsPage = WatchSettingsPage.CONFIRM_HIGH
+                                    } else action {
+                                        sync.setRefreshMode(mode)
+                                        settingsPage = WatchSettingsPage.CONNECTION
+                                    }
+                                },
+                                label = { Text(mode.label + if (selected) " ✓" else "") },
+                                secondaryLabel = { Text(if (mode == WatchRefreshMode.LOW) "仅在点刷新时取数" else "自动刷新与同步") },
+                                enabled = !busy,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+                WatchSettingsPage.CONFIRM_HIGH -> {
+                    item { SetupHint("前台自动刷新。独立直连在非计费网络也可后台刷新，会增加耗电。") }
+                    item {
+                        WatchMenuItem("开启高功耗", !busy) {
+                            action {
+                                sync.setRefreshMode(WatchRefreshMode.HIGH)
+                                settingsPage = WatchSettingsPage.CONNECTION
+                            }
+                        }
+                    }
+                    item { WatchMenuItem("取消", !busy, onClick = ::backFromSettings) }
                 }
                 WatchSettingsPage.DISPLAY -> {
                     if (config?.mode == Mode.DIRECT && hub != null) item {
@@ -383,8 +438,8 @@ private fun WatchScreen() {
         WatchImportHub(sync, purpose, onDismiss = { importing = null }) {
             importing = null
             view = sync.view()
-            connection = false
-            settingsPage = WatchSettingsPage.HOME
+            connection = view.snapshot == null && view.config != null
+            settingsPage = if (connection) WatchSettingsPage.CONNECTION else WatchSettingsPage.HOME
             error = null
         }
     }
@@ -406,6 +461,7 @@ private fun supportsRotaryHaptics(context: Context): Boolean {
 private enum class WatchSettingsPage(val label: String) {
     HOME("设置"), CONNECTION("连接与同步"), DISPLAY("显示设置"), RING("外圈来源"), COLLECTORS("设备顺序"), MANAGE("管理"),
     SETUP("连接手表"), SETUP_PHONE("系统手机同步"), SETUP_DIRECT("手表自己取数"),
+    REFRESH_MODE("刷新模式"), CONFIRM_HIGH("开启高功耗？"),
 }
 
 private fun watchConnectionLabel(config: WatchConfig?, phoneConnected: Boolean?, lan: Boolean): String = when (config?.mode) {

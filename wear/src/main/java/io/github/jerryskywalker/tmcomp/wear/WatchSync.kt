@@ -1,6 +1,8 @@
 package io.github.jerryskywalker.tmcomp.wear
 
+import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -57,9 +59,13 @@ data class WatchView(
     val snapshotReceivedAt: String? = null,
     val lanOnline: Boolean? = null,
     val directCollectorOrders: Map<String, List<String>> = emptyMap(),
-    val directLive: Boolean = false,
-    val directBackground: Boolean = false,
+    val refreshMode: WatchRefreshMode = WatchRefreshMode.LOW,
 )
+
+@Serializable
+enum class WatchRefreshMode(val label: String) {
+    LOW("低功耗"), HIGH("高功耗"),
+}
 
 private fun HubConnection.collectorScope() = "$origin|$publicStats"
 
@@ -106,6 +112,7 @@ class WatchSync(context: Context) {
     suspend fun phoneConnected(wasOnline: Boolean?): Boolean? {
         val check = mutex.withLock {
             val current = view()
+            if (current.refreshMode != WatchRefreshMode.HIGH) return null
             if (current.localOnly) return current.lanOnline.takeIf { current.config?.mode == Mode.PHONE }
             if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-visible-check")
             val connection = link() ?: return null
@@ -116,7 +123,8 @@ class WatchSync(context: Context) {
         val online = reachable && (!check.probe || probePhone(check.link))
         return mutex.withLock {
             val current = view()
-            if (current.localOnly || link() != check.link || current.needsLinkProbe() != check.probe) return@withLock null
+            if (current.refreshMode != WatchRefreshMode.HIGH || current.localOnly || link() != check.link ||
+                current.needsLinkProbe() != check.probe) return@withLock null
             val arrivedWhileChecking = phoneContact.generationFor(check.link) > check.contactGeneration
             if (!arrivedWhileChecking && check.probe) {
                 if (online) phoneContact.record(check.link, SystemClock.elapsedRealtime()) else phoneContact.lost(check.link)
@@ -159,7 +167,7 @@ class WatchSync(context: Context) {
         val current = view()
         val config = (current.config ?: WatchConfig(id, label)).copy(mode = Mode.PHONE)
         save(current.copy(config = config, localOnly = true, snapshot = null, error = null, report = null, snapshotReceivedAt = null, lanOnline = null))
-        stopDirect()
+        applyRefreshPolicyLocked()
         WatchHubResult(phoneLanLabel = label, phoneLanWatchId = id)
     }
 
@@ -174,9 +182,8 @@ class WatchSync(context: Context) {
             save(current.copy(config = config.copy(mode = mode), localOnly = true,
                 snapshot = current.snapshot.takeIf { same }, report = current.report.takeIf { same }, error = null,
                 snapshotReceivedAt = current.snapshotReceivedAt.takeIf { same }, lanOnline = current.lanOnline.takeIf { same }))
-            if (mode == Mode.DIRECT) tickLocked(force = true)
+            applyRefreshPolicyLocked()
         }
-        if (mode == Mode.PHONE) refreshLan(allowCached = true)
     }
     private fun save(view: WatchView) {
         val previous = view()
@@ -194,17 +201,34 @@ class WatchSync(context: Context) {
         }
     }
 
-    suspend fun tick(force: Boolean = false) = mutex.withLock { tickLocked(force) }
+    internal suspend fun applyRefreshPolicy() = mutex.withLock { applyRefreshPolicyLocked() }
 
-    internal suspend fun setDirectRefresh(live: Boolean, background: Boolean) = mutex.withLock {
+    internal suspend fun setRefreshMode(mode: WatchRefreshMode) = mutex.withLock {
+        save(view().copy(refreshMode = mode))
+        applyRefreshPolicyLocked()
+    }
+
+    private fun applyRefreshPolicyLocked() {
         val current = view()
-        save(current.copy(directLive = live, directBackground = background))
-        updateDirectSchedule(view())
+        val component = ComponentName(context, WatchListener::class.java)
+        val packages = context.packageManager
+        val target = if (current.refreshMode == WatchRefreshMode.HIGH && !current.localOnly && hasGooglePlayServices) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT // Disabled by default in the manifest.
+        val previous = packages.getComponentEnabledSetting(component)
+        if (previous != target) {
+            packages.setComponentEnabledSetting(component, target, PackageManager.DONT_KILL_APP)
+        }
+        if (target != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
+            WorkManager.getInstance(context).cancelUniqueWork(PHONE_WORK)
+        }
+        updateDirectSchedule(current)
     }
 
     internal suspend fun refreshDirectAutomatically(allowCached: Boolean): Boolean = mutex.withLock {
         val current = view()
-        if (current.config?.mode != Mode.DIRECT || current.config.paused) return@withLock true
+        if (current.refreshMode != WatchRefreshMode.HIGH || current.config?.mode != Mode.DIRECT ||
+            current.config.paused) return@withLock true
         updateDirectSchedule(current)
         if (!allowCached || !current.hasRecentSnapshot(lan = false, DIRECT_POLL_MS)) tickLocked(force = false)
         view().error == null
@@ -215,12 +239,13 @@ class WatchSync(context: Context) {
             storage.protectedValue(LAN_LINK, PhoneLanOffer.serializer())
         } else null
 
-    internal suspend fun refreshLan(allowCached: Boolean): Boolean = lanReads.withLock read@{
+    internal suspend fun refreshLan(allowCached: Boolean, manual: Boolean = false): Boolean = lanReads.withLock read@{
         var peer: String? = null
         for (wait in lanFollowUpDelays) {
             delay(wait)
             val result = mutex.withLock {
                 val current = view()
+                if (!manual && current.refreshMode != WatchRefreshMode.HIGH) return@read true
                 val offer = activeLanOffer(current) ?: return@read true
                 if (peer == null) {
                     if (allowCached && current.hasRecentSnapshot(lan = true, LAN_POLL_MS)) return@read true
@@ -262,7 +287,7 @@ class WatchSync(context: Context) {
 
     internal suspend fun lanLinkLost() = mutex.withLock {
         val current = view()
-        if (activeLanOffer(current) != null) saveLanOffline(current)
+        if (current.refreshMode == WatchRefreshMode.HIGH && activeLanOffer(current) != null) saveLanOffline(current)
     }
 
     private suspend fun saveLanOffline(current: WatchView) {
@@ -273,7 +298,7 @@ class WatchSync(context: Context) {
     internal suspend fun refreshDirectStream(hub: HubConnection, stats: String): Boolean = mutex.withLock {
         val current = view()
         val configured = storage.credentials()
-        if (current.config?.mode != Mode.DIRECT || current.config.paused ||
+        if (current.refreshMode != WatchRefreshMode.HIGH || current.config?.mode != Mode.DIRECT || current.config.paused ||
             configured?.origin != hub.origin || configured.secret != hub.secret ||
             configured.publicStats != hub.publicStats) return@withLock false
         tickLocked(force = false, stats = stats)
@@ -283,41 +308,78 @@ class WatchSync(context: Context) {
     internal suspend fun tickBackground() = mutex.withLock {
         val current = view()
         updateDirectSchedule(current)
-        if (current.config?.mode == Mode.DIRECT && !current.config.paused && current.directBackground &&
-            (current.error != null || !current.snapshot.recentForBackground(10 * 60_000L))) tickLocked(force = false)
+        if (current.refreshMode != WatchRefreshMode.HIGH || current.config?.mode != Mode.DIRECT ||
+            current.config.paused || storage.credentials() == null) return@withLock
+        SyncPerf.mark("watch-direct-worker")
+        if (current.error != null || !current.snapshot.recentForBackground(10 * 60_000L)) tickLocked(force = false)
     }
 
-    suspend fun receivePhoneUpdate() = mutex.withLock {
-        if (!view().localOnly) tickLocked(force = false, fetchDirect = false)
+    suspend fun receivePhoneUpdate(background: Boolean = false) = mutex.withLock {
+        val current = view()
+        if (!current.localOnly && current.refreshMode == WatchRefreshMode.HIGH) {
+            if (background) SyncPerf.mark("watch-worker")
+            tickLocked(force = false, fetchDirect = false)
+        }
     }
 
     suspend fun refresh() {
-        val current = view()
+        val current = mutex.withLock {
+            // A sleeping low-power watch may have a new binding or configuration waiting in Data Layer.
+            acceptPhoneData(allowUsage = false)
+            view()
+        }
         if (current.localOnly && current.config?.mode == Mode.PHONE && hasLanLink()) {
-            refreshLan(allowCached = false)
+            refreshLan(allowCached = false, manual = true)
             return
         }
         val connection = link()
         if (!hasGooglePlayServices || current.localOnly || current.config?.mode != Mode.PHONE || current.config.paused || connection == null) {
-            tick(force = true)
+            mutex.withLock { tickLocked(force = true, readPhone = false) }
             return
         }
+        try {
+            refreshFromPhone(connection)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            mutex.withLock {
+                val latest = view()
+                if (link() == connection && !latest.localOnly && latest.config?.mode == Mode.PHONE) {
+                    save(latest.copy(error = failure.localizedMessage ?: "手机暂不可达"))
+                    publishStatus(WatchStatus.OFFLINE)
+                }
+            }
+            throw failure
+        }
+    }
+
+    private suspend fun refreshFromPhone(connection: PhoneLink) {
         val response = transport.refreshPhone(connection.node, PhoneRefreshRequest(id, connection.binding))
         val revision = requireNotNull(response.revision) { response.error ?: "手机没有返回快照" }
-        mutex.withLock {
-            if (link() == connection) phoneContact.record(connection, SystemClock.elapsedRealtime())
-            tickLocked(force = false)
-        }
         val received = withTimeoutOrNull(8_000) {
-            changes().first { it.config?.mode == Mode.PHONE &&
-                it.snapshot?.retrievedAt?.let { at -> canApplyPhoneSnapshot(at, revision) } == true }
+            // Register only for this refresh. The initial read after registration covers an item
+            // delivered before the listener was installed.
+            transport.updates(FROM_PHONE).first {
+                mutex.withLock {
+                    if (link() != connection || view().let { it.localOnly || it.config?.mode != Mode.PHONE || it.config.paused }) {
+                        return@withLock true
+                    }
+                    acceptPhoneData(minimumRevision = revision)
+                    val current = view()
+                    if (link() != connection || current.config?.mode != Mode.PHONE || current.config.paused) return@withLock true
+                    if (current.snapshot?.retrievedAt?.let { canApplyPhoneSnapshot(it, revision) } != true) return@withLock false
+                    phoneContact.record(connection, SystemClock.elapsedRealtime())
+                    publishStatus(WatchStatus.READY)
+                    true
+                }
+            }
         }
         require(received != null) { "手机已刷新，等待用量快照送达" }
     }
 
-    private suspend fun tickLocked(force: Boolean, fetchDirect: Boolean = true, stats: String? = null) {
+    private suspend fun tickLocked(force: Boolean, fetchDirect: Boolean = true, stats: String? = null, readPhone: Boolean = true) {
         val previous = view().config
-        acceptPhoneData()
+        if (readPhone) acceptPhoneData()
         val current = view()
         val config = current.config
         val credentials = storage.credentials()
@@ -358,8 +420,12 @@ class WatchSync(context: Context) {
             else -> {
                 updateDirectSchedule(current)
                 val requested = previous?.mode != Mode.DIRECT || previous.paused || previous.refreshRequest != config.refreshRequest
-                if (!fetchDirect && !requested && current.snapshot != null) {
-                    publishStatus(if (current.error == null) WatchStatus.READY else WatchStatus.OFFLINE)
+                if (!fetchDirect && (current.refreshMode == WatchRefreshMode.LOW || !requested && current.snapshot != null)) {
+                    publishStatus(when {
+                        current.error != null -> WatchStatus.OFFLINE
+                        current.snapshot == null -> WatchStatus.WAITING
+                        else -> WatchStatus.READY
+                    })
                     return
                 }
                 try {
@@ -377,7 +443,7 @@ class WatchSync(context: Context) {
         }
     }
 
-    private suspend fun acceptPhoneData() {
+    private suspend fun acceptPhoneData(allowUsage: Boolean = true, minimumRevision: String? = null) {
         if (!hasGooglePlayServices || view().localOnly) return
         val previous = link()
         val inbox = checked { transport.items(FROM_PHONE) }.orEmpty()
@@ -406,14 +472,15 @@ class WatchSync(context: Context) {
             (current.phoneOrigin == value.origin && current.phoneSourceProfile == value.sourceProfile)
         val retained = current.snapshot.takeIf { modeMatches && sameSource }
         val provided = value.snapshot?.takeIf {
-            config.mode == Mode.PHONE && !config.paused &&
+            allowUsage && config.mode == Mode.PHONE && !config.paused &&
+                (minimumRevision == null || canApplyPhoneSnapshot(it.retrievedAt, minimumRevision)) &&
                 canApplyPhoneSnapshot(it.retrievedAt, current.snapshot?.retrievedAt.takeIf { modeMatches })
         }
         if (value.snapshot != null && provided == null && !sameSource && modeMatches && config.version == current.config?.version) return
         val newRevision = provided != null && (provided.retrievedAt != current.snapshot?.retrievedAt || !sameSource)
         if (newRevision) phoneContact.record(PhoneLink(node, value.binding), SystemClock.elapsedRealtime())
         val base = provided ?: retained
-        val trends = if (base != null && config.mode == Mode.PHONE && !config.paused) inbox
+        val trends = if (allowUsage && base != null && config.mode == Mode.PHONE && !config.paused) inbox
             .firstOrNull { it.node == node && it.path == PHONE_TRENDS + id }
             ?.let { runCatching { wireJson.decodeFromString<WatchTrendPacket>(it.body) }.getOrNull() }
             ?.takeIf { it.binding == value.binding && it.retrievedAt == base.retrievedAt } else null
@@ -434,7 +501,7 @@ class WatchSync(context: Context) {
     }
 
     suspend fun configureHub(node: String, setup: WatchHubSetup): WatchHubResult = mutex.withLock {
-        acceptPhoneData()
+        acceptPhoneData(allowUsage = false)
         val connection = link()
         if (connection == null || setup.id != id || setup.binding != connection.binding || connection.node != node) {
             return@withLock WatchHubResult(error = "手表未与这台手机绑定")
@@ -443,7 +510,6 @@ class WatchSync(context: Context) {
         val current = view()
         val config = requireNotNull(current.config) { "请先在手机上完成手表绑定" }
         saveHub(hub, current, config)
-        WatchHubResult(origin = hub.origin)
     }
 
     suspend fun configureLocalHub(hub: HubConnection, fromPhoneQr: Boolean = false) = mutex.withLock {
@@ -481,7 +547,9 @@ class WatchSync(context: Context) {
                 phoneOrigin = null, phoneSourceProfile = null, wearIssue = null, supportsLinkProbe = false,
                 snapshotReceivedAt = null, lanOnline = null))
         }
-        tickLocked(force = true)
+        applyRefreshPolicyLocked()
+        acceptPhoneData(allowUsage = false)
+        tickLocked(force = true, fetchDirect = false, readPhone = false)
     }
 
     suspend fun configureLocalDisplay(display: WatchDisplay) = mutex.withLock {
@@ -507,23 +575,27 @@ class WatchSync(context: Context) {
         }
     }
 
-    private suspend fun saveHub(hub: HubConnection, current: WatchView, config: WatchConfig) {
+    private suspend fun saveHub(hub: HubConnection, current: WatchView, config: WatchConfig): WatchHubResult {
         val oldHub = storage.credentials()
-        val snapshot = Hub(hub).snapshot(current.snapshot.takeIf {
-            current.config?.mode == Mode.DIRECT && oldHub?.origin == hub.origin && oldHub.secret == hub.secret
-        }, extendedTrends = true)
+        val previous = current.snapshot.takeIf {
+            current.config?.mode == Mode.DIRECT && oldHub?.origin == hub.origin &&
+                oldHub.secret == hub.secret && oldHub.publicStats == hub.publicStats
+        }
+        val verifyNow = current.refreshMode == WatchRefreshMode.HIGH
+        val snapshot = if (verifyNow) Hub(hub).snapshot(previous, extendedTrends = true) else previous
         storage.saveCredentials(hub)
         val direct = config.mode == Mode.DIRECT
-        save(current.copy(config = config, snapshot = if (direct) snapshot.forWatch(config.pinnedId, keepTrends = true) else current.snapshot,
+        save(current.copy(config = config, snapshot = if (direct) snapshot?.forWatch(config.pinnedId, keepTrends = true) else current.snapshot,
             error = null, snapshotReceivedAt = current.snapshotReceivedAt.takeUnless { direct },
             lanOnline = current.lanOnline.takeUnless { direct }))
-        updateDirectSchedule(view())
+        applyRefreshPolicyLocked()
         val status = when {
             config.paused -> WatchStatus.PAUSED
             view().snapshot == null -> WatchStatus.WAITING
             else -> WatchStatus.READY
         }
         publishStatus(status, true)
+        return WatchHubResult(origin = hub.origin, hubPendingRefresh = !verifyNow)
     }
 
     suspend fun changeRing(provider: String?) = mutex.withLock {
@@ -545,7 +617,7 @@ class WatchSync(context: Context) {
         storage.saveProtected(LAN_LINK, null, PhoneLanOffer.serializer())
         storage.write<WatchView>(WATCH_VIEW, null)
         storage.preferences.edit().remove("installation").remove(REPORT_SEQUENCE).commit()
-        stopDirect()
+        applyRefreshPolicyLocked()
         if (hasGooglePlayServices) checked { transport.removeOwned(FROM_WATCH + unlinkedId) }
     }
 
@@ -589,7 +661,7 @@ class WatchSync(context: Context) {
 
     private fun updateDirectSchedule(view: WatchView) {
         val config = view.config
-        if (config?.mode == Mode.DIRECT && !config.paused && view.directBackground && storage.credentials() != null) {
+        if (view.refreshMode == WatchRefreshMode.HIGH && config?.mode == Mode.DIRECT && !config.paused && storage.credentials() != null) {
             schedule(config.refreshMinutes)
         } else {
             stopDirect()
@@ -618,6 +690,7 @@ class WatchSync(context: Context) {
 
     companion object {
         private const val PERIODIC = "watch-direct"
+        private const val PHONE_WORK = "wear-phone-data"
         private const val LINK = "hub_phone_link"
         private const val LAN_LINK = "hub_phone_lan"
         private const val SCHEDULE = "hub_schedule_battery_aware"
@@ -629,7 +702,10 @@ class WatchSync(context: Context) {
         private var lastPublishedPacket: WatchPacket? = null
 
         fun enqueue(context: Context) {
-            enqueueDataLayerSync<WatchPhoneWorker>(context, "wear-phone-data")
+            val view = WatchSync(context).view()
+            if (!view.localOnly && view.refreshMode == WatchRefreshMode.HIGH) {
+                enqueueDataLayerSync<WatchPhoneWorker>(context, PHONE_WORK)
+            }
         }
     }
 }
@@ -648,7 +724,6 @@ private suspend inline fun <T> checked(block: () -> T): T? = try {
 
 class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        SyncPerf.mark("watch-direct-worker")
         WatchSync(applicationContext).tickBackground()
         return Result.success()
     }
@@ -656,8 +731,7 @@ class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
 
 class WatchPhoneWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        if (BuildConfig.DEBUG) Log.d("TmCompSyncPerf", "watch-worker")
-        WatchSync(applicationContext).receivePhoneUpdate()
+        WatchSync(applicationContext).receivePhoneUpdate(background = true)
         return Result.success()
     }
 }
@@ -670,7 +744,9 @@ class WatchListener : WearableListenerService() {
     override fun onCapabilityChanged(capabilityInfo: CapabilityInfo) {
         if (capabilityInfo.name == PHONE_SYNC_CAPABILITY) WatchSync.enqueue(this)
     }
+}
 
+class WatchSetupListener : WearableListenerService() {
     override fun onRequest(nodeId: String, path: String, request: ByteArray): Task<ByteArray>? {
         if (path != SET_WATCH_HUB || request.size > 8192) return null
         val task = TaskCompletionSource<ByteArray>()

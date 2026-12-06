@@ -100,7 +100,6 @@ internal fun WatchImportHub(sync: WatchSync, purpose: WatchImportPurpose, onDism
                             val hub = hubConnection(requireNotNull(incoming.origin) { "此配对码用于 Hub" },
                                 requireNotNull(incoming.secret) { "手机未发送 Hub Secret" }, BuildConfig.DEBUG, incoming.publicStats)
                             sync.configureLocalHub(hub, fromPhoneQr = true)
-                            WatchHubResult(origin = hub.origin)
                         }
                     }
                 } catch (cancelled: CancellationException) {

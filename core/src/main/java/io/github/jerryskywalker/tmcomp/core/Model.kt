@@ -332,4 +332,5 @@ data class WatchHubResult(
     val origin: String? = null, val error: String? = null, val displayApplied: Boolean = false,
     val phoneLanLabel: String? = null,
     val phoneLanWatchId: String? = null,
+    val hubPendingRefresh: Boolean = false,
 )

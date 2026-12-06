@@ -68,7 +68,8 @@ internal fun WatchView.tilePlan(choice: String?, now: Instant, freshnessAt: Inst
         (quota?.provider ?: pin?.provider ?: it) + " · " + value
     }
     return TilePlan(TileContent(displayCompactTokens(data?.today?.tokens), displayCompactTokens(data?.month?.tokens),
-        quotaLine, annotations, status), deadlines.filterNotNull().minOrNull()?.coerceAtLeast(60_000L) ?: 0)
+        quotaLine, annotations, status), if (refreshMode == WatchRefreshMode.LOW) 0
+        else deadlines.filterNotNull().minOrNull()?.coerceAtLeast(60_000L) ?: 0)
 }
 
 internal fun WatchView.tileComparisonTime(now: Instant) = snapshot?.retrievedAt?.toInstant() ?: now
